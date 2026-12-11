@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v17';
+const VERSIONE = 'turni-v18';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
@@ -330,7 +330,7 @@ let vista = 'mie';
 function whoamiHtml() {
   if (READONLY) return '';
   const n = ME() ? nomeBello(ME()) : 'Admin', em = !LOCAL && USER ? USER.email || '' : '';
-  return `<div class="whoami"><div class="av">${esc(n.charAt(0))}</div><div class="main"><div class="t">${!LOCAL && isAdmin() ? 'Vedi come' : 'Sei'} <b>${esc(n)}</b></div>${em ? `<div class="s">${esc(em)}${!LOCAL && isAdmin() ? ' · admin' : ''}</div>` : ''}</div>${LOCAL || isAdmin() ? '<button class="btn sec" onclick="chooseMe()">Cambia</button>' : ''}</div>`;
+  return `<div class="whoami"><div class="av">${esc(n.charAt(0))}</div><div class="main"><div class="t">${!LOCAL && isAdmin() ? 'Vedi come' : 'Sei'} <b>${esc(n)}</b></div>${em ? `<div class="s">${esc(em)}${!LOCAL && isAdmin() ? ' · admin' : ''}</div>` : ''}</div></div>`;
 }
 // Tutte le colleghe: per ogni giorno una barra oraria (7–23) per persona, come nel planning (sola lettura)
 const G0 = 7 * 60, G1 = 23 * 60;
