@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v24';
+const VERSIONE = 'turni-v25';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
@@ -157,7 +157,7 @@ function logout() {
 // Accesso consentito solo agli account con un profilo creato dall'admin (vedi checkAccess).
 function autorizzato() { return LOCAL || ACCESSO === 'ok'; }
 function renderGate() {
-  return `<div class="login"><img src="icon-192.png" width="96" height="96" style="border-radius:20px;box-shadow:0 1px 4px rgba(0,0,0,.15)"><h2>Turni</h2><p class="muted">Accedi per vedere i tuoi turni.</p>
+  return `<div class="login"><img src="icona-dm-192.png" width="96" height="96" style="border-radius:20px;box-shadow:0 1px 4px rgba(0,0,0,.15)"><h2>Turni</h2><p class="muted">Accedi per vedere i tuoi turni.</p>
     <button class="btn block gbtn" onclick="loginGoogle()"><span class="g">G</span> Accedi con Google</button>
     <div class="muted" style="margin:16px 0 8px">oppure con la tua email</div>
     <label class="f"><input id="lEmail" type="email" autocomplete="email" placeholder="Email"></label>
