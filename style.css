@@ -5,7 +5,7 @@
   --text: #191919;
   --text2: #666666;
   --line: #e3e5e8;
-  --brand: #5b3a8e;
+  --brand: #1f3685;
   --brand-ink: #ffffff;
   --pos: #257de0;
   --neg: #d63b3c;
@@ -22,7 +22,7 @@
     --text: #efefef;
     --text2: #9c9c9c;
     --line: #2d2f32;
-    --brand: #7a55b8;
+    --brand: #4a68c9;
     --pos: #5aa2f2;
     --neg: #eb6263;
     --s1: #338ced;
@@ -37,7 +37,7 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
 body { padding-top: 56px; padding-bottom: 68px; }
 .hidden { display: none !important; }
 
-#topbar { position: fixed; top: 0; left: 0; right: 0; height: 56px; background: #5b3a8e; color: var(--brand-ink);
+#topbar { position: fixed; top: 0; left: 0; right: 0; height: 56px; background: #1f3685; color: var(--brand-ink);
   display: flex; align-items: center; gap: 8px; padding: 0 12px; z-index: 10; }
 #topbar h1 { font-size: 19px; margin: 0; flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .icon-btn { background: none; border: 0; color: inherit; font-size: 24px; padding: 6px 8px; }
@@ -49,7 +49,7 @@ body { padding-top: 56px; padding-bottom: 68px; }
   align-items: center; justify-content: center; gap: 2px; }
 #tabs button .ti { font-size: 20px; line-height: 1; }
 #tabs button.active { color: var(--brand); font-weight: 600; }
-@media (prefers-color-scheme: dark) { #tabs button.active { color: #c4a8f0; } }
+@media (prefers-color-scheme: dark) { #tabs button.active { color: #9fb3f0; } }
 
 main { padding: 12px; max-width: 720px; margin: 0 auto; }
 .card { background: var(--card); border-radius: 14px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
@@ -172,7 +172,7 @@ input.auto { background: transparent !important; border-style: dashed !important
 .wnav button { background: var(--card); border: 1px solid var(--line); color: var(--text); border-radius: 12px; font-size: 20px; width: 44px; height: 40px; }
 .day { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
 .day:last-child { border-bottom: 0; }
-.day.today { background: rgba(122,85,184,.10); }
+.day.today { background: rgba(31,54,133,.10); }
 .day .dd { width: 46px; text-align: center; flex: none; }
 .day .dd .wd { font-size: 12px; color: var(--text2); text-transform: uppercase; }
 .day .dd .n { font-size: 20px; font-weight: 700; line-height: 1.1; }
@@ -212,5 +212,15 @@ input.auto { background: transparent !important; border-style: dashed !important
 .alert { background: rgba(214,59,60,.10); border: 1px solid var(--neg); color: var(--text); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
 .alert b { color: var(--neg); }
 .alert a { color: var(--neg); text-decoration: underline; font-weight: 600; cursor: pointer; }
-.item.me { background: rgba(122,85,184,.12); }
+.item.me { background: rgba(31,54,133,.12); }
 .item.me .t::after { content: " (tu)"; color: var(--text2); font-weight: 400; }
+/* ---- marchio ---- */
+#topbar { border-bottom: 0; box-shadow: 0 2px 0 #fec700, 0 4px 0 #e30613; }
+#topbar .brand { height: 34px; background: #fff; border-radius: 8px; padding: 4px 6px; display: flex; align-items: center; flex: none; }
+#topbar .brand img { height: 22px; display: block; }
+#topbar h1 { letter-spacing: .5px; }
+.tag.warn { background: #fec700; }
+.cal .c.today { outline-color: #e30613; }
+.day.today { box-shadow: inset 4px 0 0 #e30613; }
+.chip.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.notebox { border-left-color: #fec700; background: rgba(254,199,0,.12); }

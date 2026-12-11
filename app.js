@@ -157,7 +157,7 @@ const MAX_FOTO_GIORNO = +window.MAX_FOTO_GIORNO || 20;
 function fotoOggi() { return +LS.getItem('turni-ai-' + today()) || 0; }
 function contaFoto() { LS.setItem('turni-ai-' + today(), String(fotoOggi() + 1)); }
 function renderGate() {
-  return `<div class="login"><img src="icon-192.png" width="72" height="72" style="border-radius:16px"><h2>Turni</h2><p class="muted">Accedi per vedere i tuoi turni.</p>
+  return `<div class="login"><img src="icon-192.png" width="96" height="96" style="border-radius:20px;box-shadow:0 1px 4px rgba(0,0,0,.15)"><h2>Turni</h2><p class="muted">Accedi per vedere i tuoi turni.</p>
     <button class="btn block gbtn" onclick="loginGoogle()"><span class="g">G</span> Accedi con Google</button></div>`;
 }
 
@@ -249,7 +249,7 @@ function render() {
   if (top) { setTitle(top.title()); view.innerHTML = top.render(); top.after && top.after(); }
   else { const P = TABS[TAB]; setTitle(P.title); view.innerHTML = P.render(); P.after && P.after(); }
 }
-function setTitle(t) { document.getElementById('title').textContent = t; }
+function setTitle(t) { document.getElementById('title').textContent = t === 'Turni' ? 'TURNI' : t; }
 function rerender() { const y = window.scrollY; render(); window.scrollTo(0, y); }
 
 // ---------- SETTIMANA ----------
