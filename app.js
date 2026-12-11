@@ -276,9 +276,9 @@ function render() {
   document.getElementById('topAction').innerHTML = '';
   const ban = READONLY ? `<div class="card viewing"><div>Stai consultando i turni di <b>${esc(VIEW.label)}</b> · sola lettura</div><button class="btn sec" onclick="exitView()">Torna ai miei</button></div>` : '';
   if (top) { setTitle(top.title()); view.innerHTML = ban + top.render(); top.after && top.after(); }
-  else { const P = TABS[TAB]; setTitle(P.title); view.innerHTML = ban + P.render(); P.after && P.after(); }
+  else { const P = TABS[TAB]; setTitle('Turni'); view.innerHTML = ban + P.render(); P.after && P.after(); }
 }
-function setTitle(t) { document.getElementById('title').textContent = t === 'Turni' ? 'TURNI' : t; }
+function setTitle(t) { const el = document.getElementById('title'), main = t === 'Turni'; el.textContent = main ? 'TURNI' : t; el.classList.toggle('long', !main); }
 function rerender() { const y = window.scrollY; render(); window.scrollTo(0, y); }
 
 // ---------- SETTIMANA ----------
@@ -559,7 +559,11 @@ async function importFiles(files) {
   if (!files.length) return;
   IMP = files.map(f => ({ nome: f.name, file: f, stato: 'attesa' }));
   showImport();
-  for (const it of IMP) {
+  for (const it of IMP) await processItem(it);
+}
+async function retryItem(k) { const it = IMP && IMP[k]; if (!it) return; it.errore = null; it.msg = null; await processItem(it); }
+async function processItem(it) {
+  {
     it.stato = 'lettura'; showImport();
     try {
       const f = it.file;
@@ -573,17 +577,18 @@ async function importFiles(files) {
         if (!AI) throw new Error('Lettura di foto e PDF non attiva');
         if (!autorizzato()) throw new Error('Account non abilitato');
         if (fotoOggi() >= MAX_FOTO_GIORNO) throw new Error('Raggiunto il limite di ' + MAX_FOTO_GIORNO + ' letture al giorno. Riprova domani.');
-        contaFoto();
         const raw = await readB64(f), mime = isPdf(f) ? 'application/pdf' : (f.type || 'image/jpeg');
         it.mime = isPdf(f) ? 'application/pdf' : 'image/jpeg';
         it.data = isPdf(f) ? raw : await shrinkImage(f, 2200, 0.85);
         if (it.data.length > MAX_CLOUD && !isPdf(f)) it.data = await shrinkImage(f, 1700, 0.75);
+        AI_STATUS = msg => { it.msg = msg; showImport(); };
         const w = await readWithAI(raw, mime);
+        AI_STATUS = null; contaFoto();
         w.fonte = isPdf(f) ? 'PDF' : 'Foto';
         it.settimane = [w];
       } else throw new Error('Formato non supportato');
       it.stato = 'ok';
-    } catch (e) { it.stato = 'errore'; it.errore = e.message || String(e); console.error(e); }
+    } catch (e) { AI_STATUS = null; it.stato = 'errore'; it.errore = e.message || String(e); console.error(e, e.cause); }
     showImport();
   }
 }
@@ -591,8 +596,8 @@ function showImport() {
   let h = `<h3>Importa file turni</h3>`;
   IMP.forEach((it, k) => {
     h += `<div class="prev-week"><div class="hd"><span class="grow">${esc(it.nome)}</span>${it.stato === 'lettura' ? '<span class="spinner"></span>' : it.stato === 'attesa' ? '<span class="muted">in coda</span>' : it.stato === 'errore' ? '<span class="bad">errore</span>' : ''}</div>`;
-    if (it.stato === 'lettura') h += `<div class="muted" style="padding:8px 12px">Lettura in corso (doppia verifica), può richiedere fino a un minuto…</div>`;
-    if (it.stato === 'errore') h += `<div class="bad" style="padding:8px 12px">${esc(it.errore)}</div>`;
+    if (it.stato === 'lettura') h += `<div class="muted" style="padding:8px 12px">${esc(it.msg || 'Lettura in corso (doppia verifica), può richiedere fino a un minuto…')}</div>`;
+    if (it.stato === 'errore') h += `<div class="bad" style="padding:8px 12px">${esc(it.errore)}</div><div style="padding:0 12px 10px"><button class="btn sec" onclick="retryItem(${k})">Riprova</button></div>`;
     (it.settimane || []).forEach(w => {
       const ex = weekByDa(w.da), me = ME() && w.persone[ME()] ? ME() : null, mine = me ? w.persone[me] : [];
       const ill = mine.filter(g => g.illeggibile).length, nAll = w.ordine.length, illAll = w.ordine.reduce((a, n) => a + w.persone[n].filter(g => g.illeggibile).length, 0);
@@ -696,17 +701,41 @@ function schemaB() {
     },
   });
 }
-async function askAI(prompt, schema, b64, mime, modelName) {
-  const model = (window.__getModel || FB.getGenerativeModel)(AI, { model: modelName || window.AI_MODEL || 'gemini-3.8-flash', generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema } });
+// Una chiamata a Gemini, con nuovi tentativi se il servizio è occupato e, alla fine, un modello di riserva.
+let AI_STATUS = null; // funzione per mostrare lo stato nell'anteprima
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function busyErr(e) { const m = String((e && (e.message || e.code)) || ''); return /\b(429|500|503)\b|overloaded|UNAVAILABLE|RESOURCE_EXHAUSTED|fetch-error/i.test(m) && !/\b(400|401|403|404)\b/.test(m); }
+async function askOnce(prompt, schema, b64, mime, modelName) {
+  const model = (window.__getModel || FB.getGenerativeModel)(AI, { model: modelName, generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema } });
   const res = await model.generateContent([prompt, { inlineData: { data: b64, mimeType: mime } }]);
   return JSON.parse(res.response.text());
+}
+async function askAI(prompt, schema, b64, mime, modelName) {
+  const models = [modelName || window.AI_MODEL || 'gemini-3.8-flash'].concat(window.AI_FALLBACK || []);
+  const waits = window.__aiWaits || [4000, 10000, 20000];
+  let last = null;
+  for (const m of models) {
+    for (let t = 0; t <= waits.length; t++) {
+      try { return await askOnce(prompt, schema, b64, mime, m); }
+      catch (e) {
+        last = e;
+        if (!busyErr(e)) { if (m === models[0]) throw e; break; } // errore vero: sul modello principale si ferma, su quelli di riserva passa oltre
+        if (t < waits.length) { AI_STATUS && AI_STATUS('Servizio di lettura occupato, riprovo tra ' + Math.round(waits[t] / 1000) + ' secondi…'); await sleep(waits[t]); }
+      }
+    }
+    if (models.indexOf(m) < models.length - 1) AI_STATUS && AI_STATUS('Servizio ancora occupato, provo con un modello di riserva…');
+  }
+  const err = new Error('Il servizio di lettura delle foto è sovraccarico in questo momento. Riprova tra qualche minuto.'); err.cause = last; throw err;
 }
 async function readWithAI(b64, mime) {
   const pA = LAYOUT + `\n\nCOMPITO: leggi i turni di TUTTE le persone del planning. Per ogni persona e per ognuno dei 7 giorni elenca le celle orarie non vuote della sua riga, indicando per ciascuna l'ora di inizio della colonna (numero in alto nell'intestazione), il valore e il colore di sfondo se non è il giallo normale; riporta il testo eventuale e il totale ORE. Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Riporta anche la legenda dei colori se presente. Non inventare nulla: se qualcosa non si legge con certezza metti incerto=true.`;
   const pB = LAYOUT + `\n\nCOMPITO: per TUTTE le persone del planning e per ognuno dei 7 giorni dimmi a che ora ENTRA e a che ora ESCE.
 Regole: entrata = ora di inizio della prima cella piena della riga, più 30 minuti se quella cella contiene 0.5 (es. 0.5 nella colonna 13/14 → 13:30; 1.0 nella colonna 13/14 → 13:00). Uscita = ora di fine dell'ultima cella piena, meno 30 minuti se contiene 0.5 (es. 1.0 nella colonna 19/20 → 20:00; 0.5 nella colonna 20/21 → 20:30). Ignora le pause in mezzo.
 Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Se nella riga c'è RIPOSO o FERIE indica lo stato; se la riga è vuota stato "vuoto". Se non riesci a leggere con certezza metti stato "illeggibile". Riporta anche il totale ORE della riga.`;
-  const [A, B] = await Promise.all([askAI(pA, schemaA(), b64, mime), askAI(pB, schemaB(), b64, mime, window.AI_MODEL_B)]);
+  AI_STATUS && AI_STATUS('Prima lettura (casella per casella)…');
+  const A = await askAI(pA, schemaA(), b64, mime);
+  AI_STATUS && AI_STATUS('Seconda lettura (entrata e uscita)…');
+  const B = await askAI(pB, schemaB(), b64, mime, window.AI_MODEL_B);
   return T.verify(T.weekFromAI(A), B);
 }
 

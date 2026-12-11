@@ -11,6 +11,8 @@ window.FB_CONFIG = {
 window.RECAPTCHA_KEY = '6LfjFkUuAAAAACBKnsA-efwIEQKJ-9RlFmsM2it0';
 // Modello Gemini usato per leggere foto e PDF dei turni (Firebase AI Logic).
 window.AI_MODEL = 'gemini-3.8-flash';
+// Modelli di riserva se quello principale è sovraccarico.
+window.AI_FALLBACK = ['gemini-3.5-flash-lite'];
 // Modello per la seconda lettura (indipendente). Un modello diverso riduce il rischio che sbaglino allo stesso modo.
 window.AI_MODEL_B = 'gemini-3.8-flash';
 // Massimo di foto/PDF letti con Gemini al giorno su ogni dispositivo.

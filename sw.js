@@ -1,5 +1,5 @@
 // Cache dell'app per l'uso offline. I dati non passano da qui (vanno a Firebase).
-const CACHE = 'turni-v4';
+const CACHE = 'turni-v5';
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'config.js', 'turni.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'logo-dm.png',
   'lib/xlsx.full.min.js', 'lib/firebase.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
