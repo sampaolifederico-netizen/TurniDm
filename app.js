@@ -74,12 +74,15 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
+const VERSIONE = 'turni-v15';
+let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
   try {
     let prof = null;
-    try { const s = await FB.getDoc(FB.doc(fbDb, 'profili', em)); if (s.exists()) prof = { nome: s.data().nome || null, admin: false }; } catch (e) { if (e.code !== 'permission-denied') throw e; }
-    try { await FB.getDocs(FB.query(FB.collection(fbDb, 'profili'), FB.limit(1))); prof = { nome: prof && prof.nome || null, admin: true }; } catch (e) { if (e.code !== 'permission-denied') throw e; }
+    ACC_DBG = [];
+    try { const s = await FB.getDoc(FB.doc(fbDb, 'profili', em)); if (s.exists()) prof = { nome: s.data().nome || null, admin: false }; ACC_DBG.push('profilo ' + (s.exists() ? 'sì' : 'no')); } catch (e) { ACC_DBG.push('profilo ' + e.code); if (e.code !== 'permission-denied') throw e; }
+    try { await FB.getDocs(FB.query(FB.collection(fbDb, 'profili'), FB.limit(1))); prof = { nome: prof && prof.nome || null, admin: true }; ACC_DBG.push('admin sì'); } catch (e) { ACC_DBG.push('admin ' + e.code); if (e.code !== 'permission-denied') throw e; }
     if (!prof) { ACCESSO = 'negato'; LS.removeItem('turni-ok'); stopListen(); render(); return; }
     PROF = prof; LS.setItem('turni-prof', JSON.stringify(PROF));
     ACCESSO = 'ok'; LS.setItem('turni-ok', USER.uid);
@@ -266,7 +269,7 @@ function render() {
   document.getElementById('logoutBtn').classList.toggle('hidden', LOCAL || !USER);
   if (gated) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderGate(); return; }
   if (!LOCAL && !USER.emailVerified) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderVerify(); return; }
-  if (!LOCAL && ACCESSO !== 'ok') { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = ACCESSO === 'negato' ? `<div class="login"><h2>Accesso non abilitato</h2><p class="muted">L'account <b>${esc(USER.email || '')}</b> non è ancora abilitato a usare l'app. Chiedi all'amministratore di aggiungerlo, poi riprova.</p><button class="btn block" onclick="checkAccess()">Riprova</button><button class="btn sec block" style="margin-top:8px" onclick="FB.signOut(fbAuth)">Esci</button></div>` : '<div class="empty"><span class="spinner"></span>Verifico l\'accesso…</div>'; return; }
+  if (!LOCAL && ACCESSO !== 'ok') { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = ACCESSO === 'negato' ? `<div class="login"><h2>Accesso non abilitato</h2><p class="muted">L'account <b>${esc(USER.email || '')}</b> non è ancora abilitato a usare l'app. Chiedi all'amministratore di aggiungerlo, poi riprova.</p><p class="muted" style="font-size:12px">Dettaglio: ${esc(ACC_DBG.join(' · '))} · email verificata: ${USER.emailVerified ? 'sì' : 'no'} · versione ${esc(VERSIONE)}</p><button class="btn block" onclick="checkAccess()">Riprova</button><button class="btn sec block" style="margin-top:8px" onclick="FB.signOut(fbAuth)">Esci</button></div>` : '<div class="empty"><span class="spinner"></span>Verifico l\'accesso…</div>'; return; }
   const top = STACK[STACK.length - 1];
   document.getElementById('logoutBtn').classList.toggle('hidden', LOCAL || !USER);
   document.getElementById('backBtn').classList.toggle('hidden', !top);
