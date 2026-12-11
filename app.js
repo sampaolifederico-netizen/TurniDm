@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v21';
+const VERSIONE = 'turni-v22';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
@@ -614,7 +614,9 @@ async function processItem(it) {
         LETTURA_STATUS('Apro il PDF…');
         const pg = await pdfPagina(f);
         it.mime = 'image/jpeg'; it.data = pg.jpeg; // nell'archivio va l'immagine della pagina (il PDF può superare 1 MB)
-        const w = await readImageData(pg.img);
+        let w;
+        if (pg.diretto && !pg.diretto.errore) w = T.verify(T.weekFromAI(pg.diretto), null); // PDF da Excel: numeri letti direttamente
+        else { LETTURA_STATUS('Il PDF non contiene il testo delle celle: lo leggo come una foto…'); w = await readImageData(pg.img); }
         LETTURA_STATUS = null;
         w.fonte = 'PDF';
         it.settimane = [w];
@@ -714,9 +716,10 @@ async function pdfPagina(file) {
     const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
     const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
-    let testo = []; try { testo = (await page.getTextContent()).items.map(t => t.str).filter(x => x.trim()); } catch (e) { }
-    window._PDF_TESTO = testo; // per capire se il PDF ha il testo vero (esportato da Excel) o è una foto
-    return { img: ctx.getImageData(0, 0, c.width, c.height), jpeg: c.toDataURL('image/jpeg', 0.85).split(',')[1], pagine: doc.numPages, testo };
+    let diretto = null; // PDF esportato da Excel: testo e colori delle caselle letti direttamente, senza pixel
+    try { const inp = await PDFTURNI.daPagina(page, PDFJS.OPS); if (inp.items.length > 50) diretto = PDFTURNI.leggi(inp); } catch (e) { console.error(e); }
+    window._PDF_DIRETTO = diretto;
+    return { img: ctx.getImageData(0, 0, c.width, c.height), jpeg: c.toDataURL('image/jpeg', 0.85).split(',')[1], pagine: doc.numPages, diretto };
   } finally { doc.destroy(); }
 }
 const PDF_LARGHEZZA = 1060;

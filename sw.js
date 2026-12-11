@@ -1,6 +1,6 @@
 // Cache dell'app per l'uso offline. I dati non passano da qui (vanno a Firebase).
-const CACHE = 'turni-v21';
-const FILES = ['./', 'index.html', 'app.js', 'style.css', 'config.js', 'turni.js', 'griglia.js', 'lettore-modelli.js', 'lettore.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'logo-dm.png',
+const CACHE = 'turni-v22';
+const FILES = ['./', 'index.html', 'app.js', 'style.css', 'config.js', 'turni.js', 'griglia.js', 'lettore-modelli.js', 'lettore.js', 'pdfturni.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'logo-dm.png',
   'lib/xlsx.full.min.js', 'lib/firebase.min.js', 'lib/pdf.min.mjs', 'lib/pdf.worker.min.mjs'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
