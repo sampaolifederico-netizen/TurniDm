@@ -141,6 +141,14 @@ function logout() {
     loadDB(); render();
   };
 }
+function autorizzato() {
+  const L = (window.AUTORIZZATI || []).map(e => String(e).toLowerCase().trim()).filter(Boolean);
+  return !L.length || !!(USER && USER.email && L.includes(USER.email.toLowerCase()));
+}
+// Limite giornaliero di letture con Gemini (protezione contro usi anomali)
+const MAX_FOTO_GIORNO = +window.MAX_FOTO_GIORNO || 20;
+function fotoOggi() { return +LS.getItem('turni-ai-' + today()) || 0; }
+function contaFoto() { LS.setItem('turni-ai-' + today(), String(fotoOggi() + 1)); }
 function renderGate() {
   return `<div class="login"><img src="icon-192.png" width="72" height="72" style="border-radius:16px"><h2>Turni</h2><p class="muted">Accedi per vedere i tuoi turni.</p>
     <button class="btn block gbtn" onclick="loginGoogle()"><span class="g">G</span> Accedi con Google</button></div>`;
@@ -224,6 +232,7 @@ function render() {
   const gated = !LOCAL && !USER;
   document.body.classList.toggle('gated', gated);
   if (gated) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderGate(); return; }
+  if (!LOCAL && !autorizzato()) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = `<div class="login"><h2>Account non autorizzato</h2><p class="muted">${esc(USER.email || '')} non può usare questa app.</p><button class="btn block" onclick="FB.signOut(fbAuth)">Esci</button></div>`; return; }
   const top = STACK[STACK.length - 1];
   document.getElementById('backBtn').classList.toggle('hidden', !top);
   document.getElementById('topAction').innerHTML = '';
@@ -429,6 +438,9 @@ async function importFiles(files) {
         if (!it.settimane.length) throw new Error('Non trovo la riga ' + NOME + ' o le ore nel file');
       } else if (isPdf(f) || /^image\//.test(f.type)) {
         if (!AI) throw new Error('Lettura di foto e PDF non attiva');
+        if (!autorizzato()) throw new Error('Account non autorizzato');
+        if (fotoOggi() >= MAX_FOTO_GIORNO) throw new Error('Raggiunto il limite di ' + MAX_FOTO_GIORNO + ' letture al giorno. Riprova domani.');
+        contaFoto();
         const raw = await readB64(f), mime = isPdf(f) ? 'application/pdf' : (f.type || 'image/jpeg');
         it.mime = isPdf(f) ? 'application/pdf' : 'image/jpeg';
         it.data = isPdf(f) ? raw : await shrinkImage(f, 2200, 0.85);
