@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v23';
+const VERSIONE = 'turni-v24';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);

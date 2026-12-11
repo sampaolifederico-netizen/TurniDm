@@ -39,7 +39,7 @@ a { color: var(--brand); }
   padding: env(safe-area-inset-top) 12px 0; background: #fff; color: var(--brand);
   display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
 #topbar .brand { flex: none; display: flex; align-items: center; height: 40px; }
-#topbar .brand img { height: 46px; width: auto; display: block; }
+#topbar .brand img { height: 34px; width: auto; display: block; }
 #topbar .ttl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding-left: 10px; border-left: 1px solid var(--line); height: 32px; }
 #topbar h1 { margin: 0; font-size: 21px; font-weight: 800; letter-spacing: 1.5px; color: var(--logo);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -251,7 +251,7 @@ input.auto { background: transparent !important; border-style: dashed !important
   body.gated { padding-left: 0; }
   #topbar { padding-left: 24px; padding-right: 24px; height: 72px; }
   body { padding-top: 72px; }
-  #topbar .brand img { height: 50px; }
+  #topbar .brand img { height: 40px; }
   #topbar h1 { font-size: 24px; }
   #tabs { top: 72px; bottom: 0; left: 0; right: auto; width: 230px; height: auto; flex-direction: column; justify-content: flex-start;
     border-top: 0; border-right: 1px solid var(--line); padding: 16px 12px; gap: 4px; }
