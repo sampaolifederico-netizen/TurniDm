@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v16';
+const VERSIONE = 'turni-v17';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
@@ -390,7 +390,7 @@ async function chooseMe() {
   if (!LOCAL && !isAdmin()) return;
   if (!LOCAL) await fetchProfili();
   if (LOCAL && !nomiScelta().length) return toast('Prima importa un planning');
-  openSheet(`<h3>${LOCAL ? 'Chi sei?' : 'Chi vuoi impersonare?'}</h3><p class="muted">${LOCAL ? 'Il nome come è scritto nel planning.' : 'Vedrai l\'app come la vede lei. Solo le persone abilitate.'}</p>${sceltaHtml()}
+  openSheet(`<h3>${LOCAL ? 'Chi sei?' : 'Chi vuoi impersonare?'}</h3><p class="muted">${LOCAL ? 'Il nome come è scritto nel planning.' : 'Vedrai l\'app come la vede lei. Solo le persone abilitate.'}</p>${nomiScelta().length ? sceltaHtml() : `<div class="card notebox">Non hai ancora abilitato nessuno. Vai in <b>Backup → Chi può accedere</b>, scrivi l'email e il nome (es. Serena) e premi Abilita: poi la persona compare qui.</div><button class="btn block" style="margin-bottom:8px" onclick="closeSheet();go('altro')">Vai a Chi può accedere</button>`}
     <button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
 }
 // Admin: chi può accedere = profili/{email} con il nome nel planning (scrivibili solo dall'admin, regole Firestore)
