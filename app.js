@@ -5,7 +5,7 @@ const T = window.TURNI;
 // Profilo dell'account (dal database): nome nel planning e se è admin. In locale (senza Firebase) il nome si sceglie a mano.
 let PROF = null;
 function isAdmin() { return !LOCAL && !!(PROF && PROF.admin); }
-function COME_ADMIN() { return !LOCAL && isAdmin() && !!(DB && DB.profilo && DB.profilo.comeAdmin); }
+function COME_ADMIN() { return false; }
 function ME() { if (LOCAL || isAdmin()) return DB && DB.profilo && DB.profilo.nome || (PROF && PROF.nome) || null; return PROF && PROF.nome || null; }
 function canEdit(key) { return LOCAL || isAdmin() || (!!key && key === ME()); }
 function myKey(w) { const n = ME(); return n && w.persone[n] ? n : null; }
@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v15';
+const VERSIONE = 'turni-v16';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
@@ -307,7 +307,7 @@ TABS.home = {
       return h;
     }
     if (!ME()) vista = 'tutti';
-    if (ME()) h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">${READONLY ? 'Turni di ' + esc(VIEW.label) : 'I miei turni'}</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutte le colleghe</button></div>`;
+    if (ME()) h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">${READONLY ? 'Turni di ' + esc(VIEW.label) : 'Personale'}</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Colleghi</button></div>`;
     h += `<button class="btn orig block" onclick="openAllegato('${w.id}')">📄 Vedi la foto originale del planning</button>`;
     if (vista === 'tutti') return h + renderTutti(w, t);
     const mine = mineOf(w);
@@ -330,7 +330,7 @@ let vista = 'mie';
 function whoamiHtml() {
   if (READONLY) return '';
   const n = ME() ? nomeBello(ME()) : 'Admin', em = !LOCAL && USER ? USER.email || '' : '';
-  return `<div class="whoami"><div class="av">${esc(n.charAt(0))}</div><div class="main"><div class="t">Sei <b>${esc(n)}</b></div>${em ? `<div class="s">${esc(em)}</div>` : ''}</div>${LOCAL || isAdmin() ? '<button class="btn sec" onclick="chooseMe()">Cambia</button>' : ''}</div>`;
+  return `<div class="whoami"><div class="av">${esc(n.charAt(0))}</div><div class="main"><div class="t">${!LOCAL && isAdmin() ? 'Vedi come' : 'Sei'} <b>${esc(n)}</b></div>${em ? `<div class="s">${esc(em)}${!LOCAL && isAdmin() ? ' · admin' : ''}</div>` : ''}</div>${LOCAL || isAdmin() ? '<button class="btn sec" onclick="chooseMe()">Cambia</button>' : ''}</div>`;
 }
 // Tutte le colleghe: per ogni giorno una barra oraria (7–23) per persona, come nel planning (sola lettura)
 const G0 = 7 * 60, G1 = 23 * 60;
@@ -378,19 +378,19 @@ function nomiScelta() {
 }
 function sceltaHtml() {
   const ns = nomiScelta(), cur = ME();
-  const adm = !LOCAL && isAdmin() ? `<div class="item" onclick="setMe('')"><div class="main"><div class="t">Admin</div><div class="s">Nessun nome in evidenza: vedi tutte le colleghe</div></div>${!cur && COME_ADMIN() ? '<b>✓</b>' : '<div class="muted">›</div>'}</div>` : '';
+  const adm = '';
   return `<div class="list">${adm}${ns.map(n => `<div class="item" onclick="setMe('${esc(n)}')"><div class="main"><div class="t">${esc(nomeBello(n))}</div></div>${n === cur ? '<b>✓</b>' : '<div class="muted">›</div>'}</div>`).join('')}</div>`;
 }
 function renderChiSei() {
   if (!LOCAL && !isAdmin()) return `<div class="card"><h2>Ciao!</h2><p class="muted">Il tuo account non è ancora associato a un nome del planning. Chiedi all'admin di associarlo: poi qui vedrai i tuoi turni.</p></div>`;
-  return `<div class="card"><h2>Chi sei?</h2><p class="muted">${LOCAL ? 'Scegli il nome da mettere in evidenza, come è scritto nel planning.' : 'Scegli come entrare. Qui compaiono solo le persone abilitate in Backup → Chi può accedere.'}</p>${sceltaHtml()}</div>`;
+  return `<div class="card"><h2>Chi sei?</h2><p class="muted">${LOCAL ? 'Scegli il nome da mettere in evidenza, come è scritto nel planning.' : 'Sei admin: scegli chi impersonare, vedrai l\'app come la vede lei. Qui compaiono solo le persone abilitate in Backup → Chi può accedere.'}</p>${nomiScelta().length ? sceltaHtml() : `<p class="muted">${LOCAL || PROFILI ? 'Nessuna persona abilitata.' : '<span class="spinner"></span>Carico le persone abilitate…'}</p>${LOCAL ? '' : '<button class="btn block" onclick="go(\'altro\')">Vai a Chi può accedere</button>'}`}</div>`;
 }
-function setMe(n) { DB.profilo.nome = n || null; DB.profilo.comeAdmin = !n; saveLocal(); closeSheet(); toast(n ? 'Ciao ' + nomeBello(n) + '!' : 'Sei entrato come Admin'); go('home'); }
+function setMe(n) { if (!n) return; DB.profilo.nome = n; delete DB.profilo.comeAdmin; saveLocal(); closeSheet(); toast(isAdmin() && !LOCAL ? 'Ora vedi l\'app come ' + nomeBello(n) : 'Ciao ' + nomeBello(n) + '!'); go('home'); }
 async function chooseMe() {
   if (!LOCAL && !isAdmin()) return;
   if (!LOCAL) await fetchProfili();
   if (LOCAL && !nomiScelta().length) return toast('Prima importa un planning');
-  openSheet(`<h3>Chi sei?</h3><p class="muted">${LOCAL ? 'Il nome come è scritto nel planning.' : 'Solo le persone abilitate.'}</p>${sceltaHtml()}
+  openSheet(`<h3>${LOCAL ? 'Chi sei?' : 'Chi vuoi impersonare?'}</h3><p class="muted">${LOCAL ? 'Il nome come è scritto nel planning.' : 'Vedrai l\'app come la vede lei. Solo le persone abilitate.'}</p>${sceltaHtml()}
     <button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
 }
 // Admin: chi può accedere = profili/{email} con il nome nel planning (scrivibili solo dall'admin, regole Firestore)
@@ -439,7 +439,7 @@ let curMonth = null;
 TABS.mese = {
   title: 'Mese',
   render() {
-    if (DB.settimane.length && !ME()) return COME_ADMIN() ? `<div class="card muted">Sei entrato come <b>Admin</b>: il mese mostra i turni di una persona. Scegline una da <b>Chi sei</b> (in Backup), oppure guarda tutte le colleghe nella settimana.</div>` : renderChiSei();
+    if (DB.settimane.length && !ME()) return false ? `<div class="card muted">Sei entrato come <b>Admin</b>: il mese mostra i turni di una persona. Scegline una da <b>Chi sei</b> (in Backup), oppure guarda tutte le colleghe nella settimana.</div>` : renderChiSei();
     const t = today(); if (!curMonth) curMonth = t.slice(0, 7);
     const [y, m] = curMonth.split('-').map(Number), idx = dayIndex();
     const first = curMonth + '-01', start = mondayOf(first);
@@ -693,12 +693,12 @@ TABS.altro = {
   after() { loadAccessi(); },
   render() {
     const n = DB.settimane.length;
-    const chi = ME() ? `Nel planning sei <b>${esc(nomeBello(ME()))}</b>: sono i turni messi in evidenza${isAdmin() ? '' : ' e gli unici che puoi correggere'}.` : (isAdmin() ? 'Sei admin: puoi correggere i turni di tutti. Se vuoi, scegli un nome da mettere in evidenza.' : 'Nessun nome associato al tuo account: chiedi all\'admin.');
+    const chi = ME() ? (isAdmin() && !LOCAL ? `Stai vedendo l'app come <b>${esc(nomeBello(ME()))}</b>. Da admin puoi comunque correggere i turni di tutti.` : `Nel planning sei <b>${esc(nomeBello(ME()))}</b>: sono i turni messi in evidenza${isAdmin() ? '' : ' e gli unici che puoi correggere'}.`) : (isAdmin() ? 'Sei admin: scegli chi impersonare.' : 'Nessun nome associato al tuo account: chiedi all\'admin.');
     return `<div class="card"><h2>Account</h2><div class="muted">${LOCAL ? 'Dati salvati solo su questo dispositivo.' : `Accesso come <b>${esc(USER ? (USER.email || USER.displayName) : '')}</b>${isAdmin() ? ' · <b>admin</b>' : ''}<br>`}${n} settimane caricate.<br>${SYNC.state === 'ok' ? 'Ultimo aggiornamento: ' + SYNC.at.toLocaleTimeString('it-IT') : SYNC.state === 'err' ? '<span class="neg">' + esc(SYNC.msg) + '</span>' : ''}</div>
       ${LOCAL ? '' : `<div class="row-btns" style="margin-top:10px"><button class="btn danger" onclick="logout()">Esci</button></div>`}</div>
     <div id="accessiBox"></div>
     <div class="card"><h2>Chi sei</h2><div class="muted" style="margin-bottom:10px">${chi}</div>
-      ${LOCAL || isAdmin() ? `<button class="btn sec block" onclick="chooseMe()">${ME() ? 'Cambia nome' : 'Scegli il nome'}</button>` : ''}</div>
+      ${LOCAL || isAdmin() ? `<button class="btn sec block" onclick="chooseMe()">${!LOCAL && isAdmin() ? (ME() ? 'Cambia persona' : 'Scegli chi impersonare') : ME() ? 'Cambia nome' : 'Scegli il nome'}</button>` : ''}</div>
     <div class="card"><h2>Esporta</h2>
       <button class="btn block" onclick="exportIcs()">Aggiungi i miei turni al calendario (.ics)</button>
       <div class="muted" style="margin:6px 0 10px">Crea un file con tutti i turni da oggi in poi, da aprire con il calendario del telefono. Se poi un turno cambia, va aggiornato anche lì.</div>
