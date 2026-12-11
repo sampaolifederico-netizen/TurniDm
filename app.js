@@ -38,7 +38,7 @@ function saveDB(opts) {
 }
 
 // ---- Firebase ----
-let READONLY = false, VIEW = null, OWN = null, NEGATO = false; // consultazione (admin) dei turni di un altro account
+let READONLY = false, VIEW = null, OWN = null, NEGATO = false, ACCESSO = 'attesa'; // consultazione (admin) dei turni di un altro account
 let fbApp = null, fbAuth = null, fbDb = null, USER = null, unsubSnap = null, AI = null;
 const SYNC = { state: 'off', at: null, msg: '' };
 function cfg() { return window.FB_CONFIG || null; }
@@ -67,7 +67,8 @@ function initFirebase() {
     if (u) {
       if (prevUid && prevUid !== u.uid) { LS.removeItem('turni-data'); LS.removeItem('turni-lastSynced'); loadDB(); idbClear(); }
       LS.setItem('turni-uid', u.uid);
-      startSnapshot(); syncNow();
+      ACCESSO = LS.getItem('turni-ok') === u.uid ? 'ok' : 'attesa';
+      if (u.emailVerified) { startSnapshot(); syncNow(); }
     } else if (unsubSnap) { unsubSnap(); unsubSnap = null; }
     render();
   });
@@ -103,9 +104,9 @@ async function syncNow() {
       }
     }
     setSync('ok');
-    if (NEGATO) { NEGATO = false; render(); }
+    if (ACCESSO !== 'ok') { ACCESSO = 'ok'; LS.setItem('turni-ok', USER.uid); render(); }
   } catch (e) {
-    if (e.code === 'permission-denied') { NEGATO = true; render(); }
+    if (e.code === 'permission-denied') { ACCESSO = 'negato'; LS.removeItem('turni-ok'); render(); }
     setSync('err', navigator.onLine ? (e.code || e.message) : 'sei offline, i dati sono salvati qui e si sincronizzano appena torni online');
   } finally {
     syncing = false;
@@ -148,20 +149,42 @@ function logout() {
     closeSheet();
     if (DB.updatedAt > lastSynced()) { try { await syncNow(); } catch (e) { } }
     await FB.signOut(fbAuth);
-    ['turni-data', 'turni-lastSynced', 'turni-uid'].forEach(k => LS.removeItem(k)); idbClear();
+    ['turni-data', 'turni-lastSynced', 'turni-uid', 'turni-ok'].forEach(k => LS.removeItem(k)); idbClear();
     loadDB(); render();
   };
 }
 // L'elenco degli account ammessi sta nelle regole di Firestore (non nel codice pubblico):
 // se il database rifiuta l'accesso, l'account non è autorizzato.
-function autorizzato() { return !NEGATO; }
+function autorizzato() { return LOCAL || ACCESSO === 'ok'; }
 // Limite giornaliero di letture con Gemini (protezione contro usi anomali)
 const MAX_FOTO_GIORNO = +window.MAX_FOTO_GIORNO || 20;
 function fotoOggi() { return +LS.getItem('turni-ai-' + today()) || 0; }
 function contaFoto() { LS.setItem('turni-ai-' + today(), String(fotoOggi() + 1)); }
 function renderGate() {
   return `<div class="login"><img src="icon-192.png" width="96" height="96" style="border-radius:20px;box-shadow:0 1px 4px rgba(0,0,0,.15)"><h2>Turni</h2><p class="muted">Accedi per vedere i tuoi turni.</p>
-    <button class="btn block gbtn" onclick="loginGoogle()"><span class="g">G</span> Accedi con Google</button></div>`;
+    <button class="btn block gbtn" onclick="loginGoogle()"><span class="g">G</span> Accedi con Google</button>
+    <div class="muted" style="margin:16px 0 8px">oppure con la tua email</div>
+    <label class="f"><input id="lEmail" type="email" autocomplete="email" placeholder="Email"></label>
+    <label class="f"><input id="lPw" type="password" autocomplete="current-password" placeholder="Password"></label>
+    <button class="btn block" onclick="loginEmail()">Accedi</button>
+    <div class="row-btns" style="margin-top:8px"><button class="btn sec" onclick="signupEmail()">Prima volta? Crea la password</button></div>
+    <button class="btn sec block" style="margin-top:8px;border:0;font-weight:400" onclick="resetPw()">Password dimenticata</button></div>`;
+}
+function lCreds() { return { em: document.getElementById('lEmail').value.trim(), pw: document.getElementById('lPw').value }; }
+const AUTH_ERR = { 'auth/invalid-credential': 'Email o password sbagliate', 'auth/wrong-password': 'Password sbagliata', 'auth/user-not-found': 'Nessun account con questa email: usa "Prima volta? Crea la password"', 'auth/email-already-in-use': 'Esiste già un account con questa email: usa Accedi', 'auth/weak-password': 'Password troppo corta (almeno 6 caratteri)', 'auth/invalid-email': 'Email non valida', 'auth/too-many-requests': 'Troppi tentativi, riprova tra poco', 'auth/operation-not-allowed': "L'accesso con email non è ancora attivo" };
+function authErr(e) { return AUTH_ERR[e.code] || ('Accesso non riuscito: ' + (e.code || e.message)); }
+async function loginEmail() { const { em, pw } = lCreds(); if (!em || !pw) return toast('Inserisci email e password'); try { await FB.signInWithEmailAndPassword(fbAuth, em, pw); } catch (e) { toast(authErr(e)); } }
+async function signupEmail() {
+  const { em, pw } = lCreds(); if (!em || !pw) return toast('Scrivi la tua email e scegli una password');
+  try { const c = await FB.createUserWithEmailAndPassword(fbAuth, em, pw); await FB.sendEmailVerification(c.user); toast('Ti ho mandato una email di conferma'); } catch (e) { toast(authErr(e)); }
+}
+async function resetPw() { const { em } = lCreds(); if (!em) return toast('Scrivi la tua email'); try { await FB.sendPasswordResetEmail(fbAuth, em); toast('Ti ho mandato una email per reimpostare la password'); } catch (e) { toast(authErr(e)); } }
+async function checkVerified() { try { await FB.reload(USER); USER = fbAuth.currentUser; if (USER.emailVerified) { await USER.getIdToken(true); syncNow(); } else toast('Email non ancora confermata'); } catch (e) { } render(); }
+async function resendVerify() { try { await FB.sendEmailVerification(USER); toast('Email di conferma inviata di nuovo'); } catch (e) { toast(authErr(e)); } }
+function renderVerify() {
+  return `<div class="login"><h2>Conferma la tua email</h2><p class="muted">Ti abbiamo mandato un'email a <b>${esc(USER.email)}</b>. Apri il link che contiene (guarda anche nella posta indesiderata), poi torna qui.</p>
+    <button class="btn block" onclick="checkVerified()">Ho confermato</button>
+    <div class="row-btns" style="margin-top:8px"><button class="btn sec" onclick="resendVerify()">Rimanda l'email</button><button class="btn sec" onclick="FB.signOut(fbAuth)">Esci</button></div></div>`;
 }
 
 // ---------- Allegati (file originale di ogni settimana) ----------
@@ -246,7 +269,8 @@ function render() {
   const gated = !LOCAL && !USER;
   document.body.classList.toggle('gated', gated);
   if (gated) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderGate(); return; }
-  if (!LOCAL && !autorizzato()) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = `<div class="login"><h2>Account non autorizzato</h2><p class="muted">${esc(USER.email || '')} non può usare questa app.</p><button class="btn block" onclick="FB.signOut(fbAuth)">Esci</button></div>`; return; }
+  if (!LOCAL && !USER.emailVerified) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderVerify(); return; }
+  if (!LOCAL && ACCESSO !== 'ok') { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = ACCESSO === 'negato' ? `<div class="login"><h2>Accesso non abilitato</h2><p class="muted">L'account <b>${esc(USER.email || '')}</b> non è ancora abilitato a usare l'app. Chiedi all'amministratore di aggiungerlo, poi riprova.</p><button class="btn block" onclick="syncNow()">Riprova</button><button class="btn sec block" style="margin-top:8px" onclick="FB.signOut(fbAuth)">Esci</button></div>` : '<div class="empty"><span class="spinner"></span>Verifico l\'accesso…</div>'; return; }
   const top = STACK[STACK.length - 1];
   document.getElementById('backBtn').classList.toggle('hidden', !top);
   document.getElementById('topAction').innerHTML = '';
@@ -341,6 +365,32 @@ async function chooseMe() {
     ${others.length ? `<div class="list"><div class="yh">Admin · consulta i turni di</div>${others.map((o, i) => `<div class="item" onclick="viewUser(${i})"><div class="main"><div class="t">${esc(o.label)}</div><div class="s">${esc(o.email)}</div></div><div class="muted">›</div></div>`).join('')}</div>` : ''}
     <button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
 }
+// Admin: chi può accedere (documento config/accessi, scrivibile solo dall'admin secondo le regole)
+let ACCESSI = null;
+async function loadAccessi() {
+  const box = document.getElementById('accessiBox'); if (!box || LOCAL || !USER || READONLY) return;
+  try { const d = await FB.getDoc(FB.doc(fbDb, 'config', 'accessi')); ACCESSI = d.exists() ? (d.data().emails || []) : []; }
+  catch (e) { ACCESSI = null; return; } // non admin
+  paintAccessi();
+}
+function paintAccessi() {
+  const box = document.getElementById('accessiBox'); if (!box || !ACCESSI) return;
+  box.innerHTML = `<div class="card"><h2>Chi può accedere <span class="sub">· admin</span></h2><div class="muted" style="margin-bottom:8px">Solo queste email possono entrare nell'app (oltre a te).</div>
+    ${ACCESSI.length ? `<div class="list">${ACCESSI.map((e, i) => `<div class="item"><div class="main"><div class="t">${esc(e)}</div></div><button class="icon-btn" style="color:var(--neg);font-size:18px" onclick="delAccesso(${i})" aria-label="Togli">✕</button></div>`).join('')}</div>` : '<p class="muted">Nessuna email abilitata.</p>'}
+    <label class="f"><input id="newEmail" type="email" placeholder="email da abilitare"></label><button class="btn block" onclick="addAccesso()">Abilita</button></div>`;
+}
+async function saveAccessi(list) { try { await FB.setDoc(FB.doc(fbDb, 'config', 'accessi'), { emails: list, aggiornato: new Date().toISOString() }); ACCESSI = list; paintAccessi(); return true; } catch (e) { toast('Non salvato: ' + (e.code || e.message)); return false; } }
+async function addAccesso() {
+  const e = document.getElementById('newEmail').value.trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) return toast('Email non valida');
+  if (ACCESSI.includes(e)) return toast('Già abilitata');
+  if (await saveAccessi(ACCESSI.concat(e))) toast(e + ' abilitata');
+}
+function delAccesso(i) {
+  const e = ACCESSI[i];
+  openSheet(`<h3>Togliere l'accesso?</h3><p>${esc(e)} non potrà più entrare. I suoi dati restano salvati.</p><div class="row-btns"><button class="btn sec" onclick="closeSheet()">Annulla</button><button class="btn danger" id="daOk">Togli</button></div>`);
+  document.getElementById('daOk').onclick = async () => { closeSheet(); if (await saveAccessi(ACCESSI.filter(x => x !== e))) toast('Accesso tolto'); };
+}
 // Admin: l'elenco degli altri account è leggibile solo se le regole di Firestore lo permettono a questo account
 let ADMIN_LIST = [];
 async function adminList() {
@@ -348,7 +398,7 @@ async function adminList() {
   if (LOCAL || !USER || !fbDb) return ADMIN_LIST;
   try {
     const res = await FB.getDocs(FB.collection(fbDb, 'utenti'));
-    res.forEach(d => { if (d.id !== USER.uid) { const x = d.data(); ADMIN_LIST.push({ uid: d.id, email: x.email || '', label: x.nome ? String(x.nome).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()) : (x.email || d.id), data: x.data }); } });
+    res.forEach(d => { if (d.id !== USER.uid && d.data().data) { const x = d.data(); ADMIN_LIST.push({ uid: d.id, email: x.email || '', label: x.nome ? String(x.nome).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()) : (x.email || d.id), data: x.data }); } });
   } catch (e) { }
   return ADMIN_LIST;
 }
@@ -521,6 +571,7 @@ async function importFiles(files) {
         if (!it.settimane.length) throw new Error('Non trovo il planning (intestazioni orarie e nomi) nel file');
       } else if (isPdf(f) || /^image\//.test(f.type)) {
         if (!AI) throw new Error('Lettura di foto e PDF non attiva');
+        if (!autorizzato()) throw new Error('Account non abilitato');
         if (fotoOggi() >= MAX_FOTO_GIORNO) throw new Error('Raggiunto il limite di ' + MAX_FOTO_GIORNO + ' letture al giorno. Riprova domani.');
         contaFoto();
         const raw = await readB64(f), mime = isPdf(f) ? 'application/pdf' : (f.type || 'image/jpeg');
@@ -662,11 +713,13 @@ Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocc
 // ---------- BACKUP ----------
 TABS.altro = {
   title: 'Backup',
+  after() { loadAccessi(); },
   render() {
     const n = DB.settimane.length;
     return `<div class="card"><h2>Account</h2><div class="muted">${LOCAL ? 'Dati salvati solo su questo dispositivo.' : `Accesso come <b>${esc(USER ? (USER.email || USER.displayName) : '')}</b><br>`}${n} settimane caricate.<br>${SYNC.state === 'ok' ? 'Ultima sincronizzazione: ' + SYNC.at.toLocaleTimeString('it-IT') : SYNC.state === 'err' ? '<span class="neg">' + esc(SYNC.msg) + '</span>' : ''}</div>
       ${LOCAL ? '' : `<div class="row-btns" style="margin-top:10px"><button class="btn sec" onclick="syncNow().then(()=>{rerender();toast(SYNC.state==='ok'?'Sincronizzato':'Non sincronizzato')})">Sincronizza ora</button><button class="btn danger" onclick="logout()">Esci</button></div>
       <button class="btn sec block" style="margin-top:8px" onclick="showCopies()">Copie di sicurezza</button>`}</div>
+    <div id="accessiBox"></div>
     <div class="card"><h2>Chi sei</h2><div class="muted" style="margin-bottom:10px">${ME() ? `Nel planning sei <b>${esc(nomeBello(ME()))}</b>: questi sono i turni messi in evidenza e gli unici che puoi correggere.` : 'Non hai ancora scelto il tuo nome.'}</div>
       <button class="btn sec block" onclick="chooseMe()">${ME() ? 'Cambia nome' : 'Scegli il tuo nome'}</button></div>
     <div class="card"><h2>Esporta</h2>
