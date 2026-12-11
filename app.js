@@ -720,12 +720,12 @@ async function askAI(prompt, schema, b64, mime, modelName) {
       catch (e) {
         last = e;
         if (!busyErr(e)) { if (m === models[0]) throw e; break; } // errore vero: sul modello principale si ferma, su quelli di riserva passa oltre
-        if (t < waits.length) { AI_STATUS && AI_STATUS('Servizio di lettura occupato, riprovo tra ' + Math.round(waits[t] / 1000) + ' secondi…'); await sleep(waits[t]); }
+        if (t < waits.length) { AI_STATUS && AI_STATUS('Server AI sovraccarico, riprovo da solo tra ' + Math.round(waits[t] / 1000) + ' secondi…'); await sleep(waits[t]); }
       }
     }
-    if (models.indexOf(m) < models.length - 1) AI_STATUS && AI_STATUS('Servizio ancora occupato, provo con un modello di riserva…');
+    if (models.indexOf(m) < models.length - 1) AI_STATUS && AI_STATUS('Server AI ancora sovraccarico, provo con un modello di riserva…');
   }
-  const err = new Error('Il servizio di lettura delle foto è sovraccarico in questo momento. Riprova tra qualche minuto.'); err.cause = last; throw err;
+  const err = new Error('Server AI sovraccarico, riprova tra qualche minuto'); err.cause = last; throw err;
 }
 async function readWithAI(b64, mime) {
   const pA = LAYOUT + `\n\nCOMPITO: leggi i turni di TUTTE le persone del planning. Per ogni persona e per ognuno dei 7 giorni elenca le celle orarie non vuote della sua riga, indicando per ciascuna l'ora di inizio della colonna (numero in alto nell'intestazione), il valore e il colore di sfondo se non è il giallo normale; riporta il testo eventuale e il totale ORE. Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Riporta anche la legenda dei colori se presente. Non inventare nulla: se qualcosa non si legge con certezza metti incerto=true.`;
