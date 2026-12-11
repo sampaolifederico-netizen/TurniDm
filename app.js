@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v18';
+const VERSIONE = 'turni-v19';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
@@ -694,7 +694,7 @@ TABS.altro = {
   render() {
     const n = DB.settimane.length;
     const chi = ME() ? (isAdmin() && !LOCAL ? `Stai vedendo l'app come <b>${esc(nomeBello(ME()))}</b>. Da admin puoi comunque correggere i turni di tutti.` : `Nel planning sei <b>${esc(nomeBello(ME()))}</b>: sono i turni messi in evidenza${isAdmin() ? '' : ' e gli unici che puoi correggere'}.`) : (isAdmin() ? 'Sei admin: scegli chi impersonare.' : 'Nessun nome associato al tuo account: chiedi all\'admin.');
-    return `<div class="card"><h2>Account</h2><div class="muted">${LOCAL ? 'Dati salvati solo su questo dispositivo.' : `Accesso come <b>${esc(USER ? (USER.email || USER.displayName) : '')}</b>${isAdmin() ? ' · <b>admin</b>' : ''}<br>`}${n} settimane caricate.<br>${SYNC.state === 'ok' ? 'Ultimo aggiornamento: ' + SYNC.at.toLocaleTimeString('it-IT') : SYNC.state === 'err' ? '<span class="neg">' + esc(SYNC.msg) + '</span>' : ''}</div>
+    return `<div class="card"><h2>Account</h2><div class="muted">${LOCAL ? 'Dati salvati solo su questo dispositivo.' : `Accesso come <b>${esc(USER ? (USER.email || USER.displayName) : '')}</b>${isAdmin() ? ' · <b>admin</b>' : ''}<br>`}${n} settimane caricate · versione app <b>${esc(VERSIONE.replace('turni-', ''))}</b><br>${SYNC.state === 'ok' ? 'Ultimo aggiornamento: ' + SYNC.at.toLocaleTimeString('it-IT') : SYNC.state === 'err' ? '<span class="neg">' + esc(SYNC.msg) + '</span>' : ''}</div>
       ${LOCAL ? '' : `<div class="row-btns" style="margin-top:10px"><button class="btn danger" onclick="logout()">Esci</button></div>`}</div>
     <div id="accessiBox"></div>
     <div class="card"><h2>Chi sei</h2><div class="muted" style="margin-bottom:10px">${chi}</div>
