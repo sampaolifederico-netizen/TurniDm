@@ -253,7 +253,7 @@
     week.ordine.forEach(n => {
       week.persone[n].forEach((g, i) => {
         const c = calcFile(Object.assign({}, g, { illeggibile: null })), why = [];
-        if (c.stato === 'vuoto') why.push('riga vuota o non letta');
+        if (c.stato === 'vuoto' && !(g.oreFile === 0 && (!B || (pb[n] && pb[n][i] && num(pb[n][i].ore_totali) === 0)))) why.push('riga vuota o non letta');
         if (c.stato === 'turno') {
           if (g.oreFile === null || g.oreFile === undefined) why.push('totale ORE non letto');
           else if (Math.abs(g.oreFile - c.ore) > 0.01) why.push('il totale ORE (' + g.oreFile + ') non torna con le caselle (' + c.ore + ')');
@@ -284,7 +284,32 @@
     return week;
   }
 
-  const API = { verify, hm, calcFile, normName, nameKey, parseCelle, makeDays, H0, NS, GIORNI, fmtMin, addDays, isoMonday, isoWeek, lunedi, calcDay, orario, statoLabel, emptyDay, makeWeek, weekWarnings, weekFromAI, parseWorkbook, num };
+  // Controllo con la riga TOT. di ogni giorno: per ogni colonna oraria la somma delle caselle di tutte le
+  // persone deve dare il totale scritto nel planning. Se una colonna non torna (tipicamente una riga letta
+  // spostata di un'ora), tutte le persone con caselle in quella colonna risultano "Non leggibile".
+  function verifyTot(week, totali) {
+    const bd = {};
+    (totali || []).forEach((t, k) => { bd[dayIndexOf(t, k)] = t; });
+    for (let i = 0; i < 7; i++) {
+      const t = bd[i], tot = {};
+      let ok = !!t;
+      if (t) String(t.celle || '').trim().split(/[\s;]+|,(?=\s*\d{1,2}[=:])/).filter(Boolean).forEach(x => { const m = x.match(/^(\d{1,2})[=:](\d+(?:[.,]\d+)?)/); if (m) tot[+m[1]] = parseFloat(m[2].replace(',', '.')); else ok = false; });
+      const bad = [];
+      for (let h = H0; h < H0 + NS && ok; h++) {
+        const sum = week.ordine.reduce((a, n) => a + (+week.persone[n][i].slots[h - H0] || 0), 0);
+        if (tot[h] === undefined ? sum > 0 : Math.abs(tot[h] - sum) > 0.01) bad.push(h);
+      }
+      week.ordine.forEach(n => {
+        const g = week.persone[n][i];
+        if (!ok) { if (g.slots.some(v => v)) addWhy(g, 'riga TOT. del giorno non letta'); return; }
+        const hit = bad.filter(h => +g.slots[h - H0] > 0 || +g.slots[h - H0 - 1] > 0 || +g.slots[h - H0 + 1] > 0);
+        if (hit.length) addWhy(g, 'le colonne ' + hit.map(h => h + '-' + (h + 1)).join(', ') + ' non tornano con la riga TOT.');
+      });
+    }
+    return week;
+  }
+
+  const API = { verifyTot, verify, hm, calcFile, normName, nameKey, parseCelle, makeDays, H0, NS, GIORNI, fmtMin, addDays, isoMonday, isoWeek, lunedi, calcDay, orario, statoLabel, emptyDay, makeWeek, weekWarnings, weekFromAI, parseWorkbook, num };
   root.TURNI = API;
   if (typeof module !== 'undefined') module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);

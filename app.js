@@ -654,6 +654,10 @@ function schemaA() {
       kw: S.integer({ description: 'numero della settimana (kw)' }),
       dal: S.string({ description: 'data DA: esattamente come scritta' }),
       legenda: S.array({ items: S.object({ properties: { colore: S.enumString({ enum: ['blu', 'verde', 'azzurro', 'altro'] }), testo: S.string() } }) }),
+      totali: S.array({
+        description: 'riga TOT. in fondo a ogni blocco giorno: 7 elementi, da LUN a DOM',
+        items: S.object({ properties: { giorno: S.enumString({ enum: GIORNO_ENUM }), celle: S.string({ description: 'valori della riga TOT. sotto ciascuna colonna oraria, formato ora=valore separati da spazio, anche gli zeri. Es. "7=0 8=2 9=2.5 … 22=0"' }) } }),
+      }),
       persone: S.array({
         description: 'tutte le persone, nell\'ordine in cui compaiono nel blocco LUN',
         items: S.object({
@@ -740,15 +744,19 @@ async function askAI(prompt, schema, b64, mime, modelName) {
   const err = new Error('Server AI sovraccarico, riprova tra qualche minuto'); err.cause = last; throw err;
 }
 async function readWithAI(b64, mime) {
-  const pA = LAYOUT + `\n\nCOMPITO: leggi i turni di TUTTE le persone del planning. Per ogni persona e per ognuno dei 7 giorni elenca le celle orarie non vuote della sua riga, indicando per ciascuna l'ora di inizio della colonna (numero in alto nell'intestazione), il valore e il colore di sfondo se non è il giallo normale; riporta il testo eventuale e il totale ORE. Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Riporta anche la legenda dei colori se presente. Non inventare nulla: se qualcosa non si legge con certezza metti incerto=true.`;
+  const pA = LAYOUT + `\n\nCOMPITO: leggi i turni di TUTTE le persone del planning. Per ogni persona e per ognuno dei 7 giorni elenca le celle orarie non vuote della sua riga, indicando per ciascuna l'ora di inizio della colonna (numero in alto nell'intestazione), il valore e il colore di sfondo se non è il giallo normale; riporta il testo eventuale e il totale ORE. Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Riporta anche la riga TOT. di ogni blocco (i totali per colonna oraria) e la legenda dei colori se presente. Non inventare nulla: se qualcosa non si legge con certezza metti incerto=true.`;
   const pB = LAYOUT + `\n\nCOMPITO: per TUTTE le persone del planning e per ognuno dei 7 giorni dimmi a che ora ENTRA e a che ora ESCE.
 Regole: entrata = ora di inizio della prima cella piena della riga, più 30 minuti se quella cella contiene 0.5 (es. 0.5 nella colonna 13/14 → 13:30; 1.0 nella colonna 13/14 → 13:00). Uscita = ora di fine dell'ultima cella piena, meno 30 minuti se contiene 0.5 (es. 1.0 nella colonna 19/20 → 20:00; 0.5 nella colonna 20/21 → 20:30). Ignora le pause in mezzo.
 Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Se nella riga c'è RIPOSO o FERIE indica lo stato; se la riga è vuota stato "vuoto". Se non riesci a leggere con certezza metti stato "illeggibile". Riporta anche il totale ORE della riga.`;
+  // controllo indipendente dai pixel della foto (non usa l'AI): quali caselle sono piene
+  let GR = null;
+  if (/^image\//.test(mime) && window.GRIGLIA) { try { GR = await GRIGLIA.daImmagine(b64, mime); } catch (e) { GR = { ok: false, motivo: 'immagine non analizzabile' }; } }
   AI_STATUS && AI_STATUS('Prima lettura (casella per casella)…');
   const A = await askAI(pA, schemaA(), b64, mime);
   AI_STATUS && AI_STATUS('Seconda lettura (entrata e uscita)…');
   const B = await askAI(pB, schemaB(), b64, mime, window.AI_MODEL_B);
-  return T.verify(T.weekFromAI(A), B);
+  const w = T.verifyTot(T.verify(T.weekFromAI(A), B), A.totali);
+  return GR ? GRIGLIA.controlla(w, GR, T.H0) : w;
 }
 
 // ---------- BACKUP ----------
