@@ -224,3 +224,6 @@ input.auto { background: transparent !important; border-style: dashed !important
 .day.today { box-shadow: inset 4px 0 0 #e30613; }
 .chip.on { background: var(--brand); border-color: var(--brand); color: #fff; }
 .notebox { border-left-color: #fec700; background: rgba(254,199,0,.12); }
+.card.viewing { display: flex; align-items: center; gap: 10px; background: #fff7d6; border: 1px solid #fec700; color: #191919; }
+.card.viewing > div { flex: 1; font-size: 14px; }
+.card.viewing .btn { padding: 8px 12px; font-size: 14px; color: #191919; }

@@ -31,12 +31,14 @@ function normalize(d) {
 }
 function saveDB(opts) {
   opts = opts || {};
+  if (READONLY) { toast('Sola lettura'); return; }
   if (!opts.keepTime) DB.updatedAt = Date.now();
   try { LS.setItem('turni-data', JSON.stringify(DB)); } catch (e) { toast('Errore nel salvataggio!'); }
   if (!opts.keepTime) scheduleSync();
 }
 
 // ---- Firebase ----
+let READONLY = false, VIEW = null, OWN = null, NEGATO = false; // consultazione (admin) dei turni di un altro account
 let fbApp = null, fbAuth = null, fbDb = null, USER = null, unsubSnap = null, AI = null;
 const SYNC = { state: 'off', at: null, msg: '' };
 function cfg() { return window.FB_CONFIG || null; }
@@ -82,7 +84,7 @@ function startSnapshot() {
 let syncing = false, syncAgain = false, syncTimer = null;
 function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 600); }
 async function syncNow() {
-  if (!USER || !fbDb) return;
+  if (!USER || !fbDb || READONLY) return;
   if (syncing) { syncAgain = true; return; }
   syncing = true; setSync('busy');
   try {
@@ -101,7 +103,9 @@ async function syncNow() {
       }
     }
     setSync('ok');
+    if (NEGATO) { NEGATO = false; render(); }
   } catch (e) {
+    if (e.code === 'permission-denied') { NEGATO = true; render(); }
     setSync('err', navigator.onLine ? (e.code || e.message) : 'sei offline, i dati sono salvati qui e si sincronizzano appena torni online');
   } finally {
     syncing = false;
@@ -109,7 +113,7 @@ async function syncNow() {
   }
 }
 async function pushRemote() {
-  await FB.setDoc(userDoc(), { updatedAt: DB.updatedAt, data: JSON.stringify(DB), device: deviceName(), savedAt: new Date().toISOString() });
+  await FB.setDoc(userDoc(), { updatedAt: DB.updatedAt, data: JSON.stringify(DB), device: deviceName(), savedAt: new Date().toISOString(), email: USER.email || '', nome: (DB.profilo && DB.profilo.nome) || '' });
   setLastSynced(DB.updatedAt);
 }
 function adoptRemote(remote, quiet) {
@@ -148,10 +152,9 @@ function logout() {
     loadDB(); render();
   };
 }
-function autorizzato() {
-  const L = (window.AUTORIZZATI || []).map(e => String(e).toLowerCase().trim()).filter(Boolean);
-  return !L.length || !!(USER && USER.email && L.includes(USER.email.toLowerCase()));
-}
+// L'elenco degli account ammessi sta nelle regole di Firestore (non nel codice pubblico):
+// se il database rifiuta l'accesso, l'account non è autorizzato.
+function autorizzato() { return !NEGATO; }
 // Limite giornaliero di letture con Gemini (protezione contro usi anomali)
 const MAX_FOTO_GIORNO = +window.MAX_FOTO_GIORNO || 20;
 function fotoOggi() { return +LS.getItem('turni-ai-' + today()) || 0; }
@@ -182,7 +185,8 @@ async function saveAllegato(id, rec) {
   return null;
 }
 async function getAllegato(id) {
-  let r = await idbGet(id);
+  let r = READONLY ? null : await idbGet(id);
+  if (READONLY) { const s = await FB.getDoc(FB.doc(fbDb, 'utenti', VIEW.uid, 'allegati', id)); return s.exists() ? s.data() : null; }
   if (!r && USER && fbDb) { const s = await FB.getDoc(FB.doc(fbDb, 'utenti', USER.uid, 'allegati', id)); if (s.exists()) { r = s.data(); await idbPut(id, r); } }
   return r;
 }
@@ -246,8 +250,9 @@ function render() {
   const top = STACK[STACK.length - 1];
   document.getElementById('backBtn').classList.toggle('hidden', !top);
   document.getElementById('topAction').innerHTML = '';
-  if (top) { setTitle(top.title()); view.innerHTML = top.render(); top.after && top.after(); }
-  else { const P = TABS[TAB]; setTitle(P.title); view.innerHTML = P.render(); P.after && P.after(); }
+  const ban = READONLY ? `<div class="card viewing"><div>Stai consultando i turni di <b>${esc(VIEW.label)}</b> · sola lettura</div><button class="btn sec" onclick="exitView()">Torna ai miei</button></div>` : '';
+  if (top) { setTitle(top.title()); view.innerHTML = ban + top.render(); top.after && top.after(); }
+  else { const P = TABS[TAB]; setTitle(P.title); view.innerHTML = ban + P.render(); P.after && P.after(); }
 }
 function setTitle(t) { document.getElementById('title').textContent = t === 'Turni' ? 'TURNI' : t; }
 function rerender() { const y = window.scrollY; render(); window.scrollTo(0, y); }
@@ -277,7 +282,7 @@ TABS.home = {
       h += `<div class="card muted">Nessun planning per questa settimana. ${mondayOf(t) <= curMon ? 'Quando arriva, caricalo da <b>Importa</b>.' : ''}</div>`;
       return h;
     }
-    h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">I miei turni</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutti</button></div>`;
+    h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">${READONLY ? 'Turni di ' + esc(VIEW.label) : 'I miei turni'}</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutti</button></div>`;
     if (vista === 'tutti') return h + renderTutti(w, t);
     const mine = mineOf(w);
     if (!mine) return h + `<div class="card notebox">In questo planning non trovo <b>${esc(nomeBello(ME()))}</b>. Forse il nome è scritto in modo diverso: <a onclick="chooseAlias('${w.id}')" style="text-decoration:underline;font-weight:600">scegli il tuo nome per questa settimana</a>.</div><button class="btn sec block" onclick="openAllegato('${w.id}')">Vedi il planning originale</button>`;
@@ -311,10 +316,10 @@ function renderTutti(w, t) {
 function nomeW(w, k) { return String((w.nomi && w.nomi[k]) || k).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
 function openOther(wid, n, i) {
   const w = DB.settimane.find(x => x.id === wid), g = w.persone[n][i];
-  if (n === myKey(w)) return openDay(g.data);
+  if (n === myKey(w) && !READONLY) return openDay(g.data);
   const c = T.calcDay(g);
   openSheet(`<h3>${esc(nomeW(w, n))} · ${dLong(g.data)}</h3><div class="card" style="background:var(--bg)">${orarioHtml(c)}<div class="s">${dayBadges(c, null)}</div>${c.stato === 'illeggibile' ? `<div class="muted bad" style="margin-top:6px">${esc(c.motivo || '')}</div>` : ''}${slotsHtml(g)}</div>
-    <p class="muted">I turni dei colleghi si possono solo consultare.</p><button class="btn block" onclick="closeSheet()">Chiudi</button>`);
+    <p class="muted">${READONLY ? 'Consultazione in sola lettura.' : 'I turni dei colleghi si possono solo consultare.'}</p>${g.appunti ? `<div class="notebox">✎ ${esc(g.appunti)}</div>` : ''}${(g.corr && g.corr.il) ? `<p class="muted">Orario corretto a mano.</p>` : ''}<button class="btn block" onclick="closeSheet()">Chiudi</button>`);
 }
 function renderChiSei() {
   const ns = allNames();
@@ -327,11 +332,33 @@ function chooseAlias(wid) {
 }
 function setAlias(wid, n) { DB.profilo.alias = DB.profilo.alias || {}; DB.profilo.alias[wid] = n; saveDB(); closeSheet(); rerender(); }
 function setMe(n) { DB.profilo.nome = n; DB.profilo.alias = {}; saveDB(); closeSheet(); toast('Ciao ' + nomeBello(n) + '!'); go('home'); }
-function chooseMe() {
+async function chooseMe() {
+  if (READONLY) return toast('Sei in consultazione: torna ai tuoi turni');
   const ns = allNames();
-  if (!ns.length) return toast('Prima importa un planning');
-  openSheet(`<h3>Chi sei?</h3><p class="muted">Il tuo nome come è scritto nel planning.</p><div class="list">${ns.map(n => `<div class="item" onclick="setMe('${esc(n)}')"><div class="main"><div class="t">${esc(nomeBello(n))}</div></div>${n === ME() ? '<b>✓</b>' : ''}</div>`).join('')}</div><button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
+  const others = await adminList();
+  if (!ns.length && !others.length) return toast('Prima importa un planning');
+  openSheet(`<h3>Chi sei?</h3>${ns.length ? `<p class="muted">Il tuo nome come è scritto nel planning.</p><div class="list">${ns.map(n => `<div class="item" onclick="setMe('${esc(n)}')"><div class="main"><div class="t">${esc(nomeBello(n))}</div></div>${n === ME() ? '<b>✓</b>' : ''}</div>`).join('')}</div>` : ''}
+    ${others.length ? `<div class="list"><div class="yh">Admin · consulta i turni di</div>${others.map((o, i) => `<div class="item" onclick="viewUser(${i})"><div class="main"><div class="t">${esc(o.label)}</div><div class="s">${esc(o.email)}</div></div><div class="muted">›</div></div>`).join('')}</div>` : ''}
+    <button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
 }
+// Admin: l'elenco degli altri account è leggibile solo se le regole di Firestore lo permettono a questo account
+let ADMIN_LIST = [];
+async function adminList() {
+  ADMIN_LIST = [];
+  if (LOCAL || !USER || !fbDb) return ADMIN_LIST;
+  try {
+    const res = await FB.getDocs(FB.collection(fbDb, 'utenti'));
+    res.forEach(d => { if (d.id !== USER.uid) { const x = d.data(); ADMIN_LIST.push({ uid: d.id, email: x.email || '', label: x.nome ? String(x.nome).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()) : (x.email || d.id), data: x.data }); } });
+  } catch (e) { }
+  return ADMIN_LIST;
+}
+function viewUser(i) {
+  const o = ADMIN_LIST[i]; if (!o || !o.data) return toast('Nessun dato per questo account');
+  let d; try { d = normalize(JSON.parse(o.data)); } catch (e) { return toast('Dati non leggibili'); }
+  OWN = DB; DB = d; READONLY = true; VIEW = o; curMon = null; curMonth = null;
+  closeSheet(); go('home');
+}
+function exitView() { if (!READONLY) return; DB = OWN; OWN = null; READONLY = false; VIEW = null; curMon = null; curMonth = null; go('home'); }
 function renderEmpty() {
   return `<div class="card"><h2>Benvenuto!</h2><p>Qui trovi i tuoi turni settimana per settimana.</p>
     <p class="muted">Per iniziare carica il planning: foto, screenshot, PDF o file Excel. Poi scegli il tuo nome.</p>
@@ -373,6 +400,7 @@ function moveMonth(n) { const [y, m] = curMonth.split('-').map(Number); const d 
 // ---------- Giorno: dettaglio, correzione, appunti ----------
 function openDay(data) {
   const x = dayIndex()[data]; if (!x) return;
+  if (READONLY) return openOther(x.w.id, myKey(x.w), x.i);
   const g = x.g, c = T.calcDay(g), f = T.calcFile(g);
   const corr = g.corr || { stato: f.stato === 'turno' || f.stato === 'illeggibile' ? 'turno' : f.stato, entrata: f.inizio !== null ? hhmm(f.inizio) : '', uscita: f.fine !== null ? hhmm(f.fine) : '', nota: '' };
   const fileTxt = f.stato === 'turno' ? `${fm(f.inizio)} – ${fm(f.fine)} · ${oreFmt(f.ore)}` : f.stato === 'illeggibile' ? 'Non leggibile' : T.statoLabel(f);
@@ -443,6 +471,7 @@ function b64blob(b64, mime) { const bin = atob(b64), a = new Uint8Array(bin.leng
 TABS.importa = {
   title: 'Importa',
   render() {
+    if (READONLY) return `<div class="card muted">In consultazione non si possono importare planning.</div>`;
     const aiOk = !!AI, ws = [...DB.settimane].reverse();
     return `<div class="card"><h2>Importa file turni</h2><div class="muted" style="margin-bottom:12px">Scegli il planning ricevuto: <b>foto o screenshot</b> (anche più di uno, una settimana per foto), <b>PDF</b> o <b>file Excel</b>. L'app legge i turni di tutti e prima di salvare ti mostra cosa ha letto.</div>
       <button class="btn block" onclick="pickFiles()">Importa file turni</button>
@@ -492,7 +521,6 @@ async function importFiles(files) {
         if (!it.settimane.length) throw new Error('Non trovo il planning (intestazioni orarie e nomi) nel file');
       } else if (isPdf(f) || /^image\//.test(f.type)) {
         if (!AI) throw new Error('Lettura di foto e PDF non attiva');
-        if (!autorizzato()) throw new Error('Account non autorizzato');
         if (fotoOggi() >= MAX_FOTO_GIORNO) throw new Error('Raggiunto il limite di ' + MAX_FOTO_GIORNO + ' letture al giorno. Riprova domani.');
         contaFoto();
         const raw = await readB64(f), mime = isPdf(f) ? 'application/pdf' : (f.type || 'image/jpeg');
