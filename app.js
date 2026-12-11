@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v19';
+const VERSIONE = 'turni-v20';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
@@ -232,7 +232,11 @@ function fm(m) { return T.fmtMin(m); }
 function dayIndex() { const m = {}; DB.settimane.forEach(w => (mineOf(w) || []).forEach((g, i) => { m[g.data] = { w, g, i }; })); return m; }
 function allNames() { const s = new Set(); DB.settimane.forEach(w => w.ordine.forEach(n => s.add(n))); return [...s]; }
 function dispName(k) { for (const w of DB.settimane) if (w.nomi && w.nomi[k]) return w.nomi[k]; return k; }
-function nomeBello(k) { return String(dispName(k) || '').toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
+function titolo(x) { return String(x || '').toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
+// Come mostrare alcuni nomi del planning (chiave = nome come lo legge il lettore, senza spazi né punti)
+const NOMI_VISTA = { PAOLAL: 'Paola L.' };
+function conIniziale(x) { const t = String(x || '').trim(), u = t.toUpperCase().replace(/[\s.]/g, ''); return NOMI_VISTA[u] || titolo(t); }
+function nomeBello(k) { return conIniziale(dispName(k)); }
 function weekByDa(da) { return DB.settimane.find(w => w.da === da) || null; }
 
 function dayBadges(c, g) {
@@ -363,7 +367,7 @@ function renderTutti(w, t) {
     return `<div class="list gantt ${data === t ? 'is-today' : ''}"><div class="yh">${GG[i]} ${dShort(data)}${data === t ? ' · oggi' : ''}<span class="cnt">${nLav} al lavoro</span></div>${ganttAxis()}${sorted.map(line).join('')}</div>`;
   }).join('') + `<button class="btn sec block" onclick="openAllegato('${w.id}')">Vedi il planning originale</button>`;
 }
-function nomeW(w, k) { return String((w.nomi && w.nomi[k]) || k).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
+function nomeW(w, k) { return conIniziale((w.nomi && w.nomi[k]) || k); }
 function openOther(wid, n, i) {
   const w = DB.settimane.find(x => x.id === wid), g = w.persone[n][i];
   if (canEdit(n)) return openDay(g.data, wid, n);
