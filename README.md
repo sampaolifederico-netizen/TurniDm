@@ -8,7 +8,7 @@ Funziona su telefono e PC, con accesso Google e dati in Firebase (Firestore), vi
 - Per ogni giorno: entrata e uscita, correzione a mano, appunti. Il planning originale di ogni settimana resta consultabile.
 - Esporta in calendario (.ics), Excel e backup .json.
 
-App: https://sampaolifederico-netizen.github.io/TurniDM/
+App: https://sampaolifederico-netizen.github.io/TurniDm/
 
 Il repository contiene solo il codice: nessun dato personale.
 Librerie incluse: SheetJS (Apache 2.0), Firebase JS SDK (Apache 2.0).
