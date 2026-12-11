@@ -704,11 +704,20 @@ function schemaB() {
 // Una chiamata a Gemini, con nuovi tentativi se il servizio è occupato e, alla fine, un modello di riserva.
 let AI_STATUS = null; // funzione per mostrare lo stato nell'anteprima
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-function busyErr(e) { const m = String((e && (e.message || e.code)) || ''); return /\b(429|500|503)\b|overloaded|UNAVAILABLE|RESOURCE_EXHAUSTED|fetch-error/i.test(m) && !/\b(400|401|403|404)\b/.test(m); }
+function busyErr(e) { const m = String((e && (e.message || e.code)) || ''); return /\[(429|500|502|503|504) ?\]|overloaded|UNAVAILABLE|RESOURCE_EXHAUSTED|Deadline|timed? ?out|network|Failed to fetch/i.test(m) && !/\[(400|401|403|404) ?\]/.test(m); }
+const NO_THINK = {}; // modelli che non accettano il livello di ragionamento
 async function askOnce(prompt, schema, b64, mime, modelName) {
-  const model = (window.__getModel || FB.getGenerativeModel)(AI, { model: modelName, generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema } });
-  const res = await model.generateContent([prompt, { inlineData: { data: b64, mimeType: mime } }]);
-  return JSON.parse(res.response.text());
+  const gc = { temperature: 0, responseMimeType: 'application/json', responseSchema: schema };
+  const lvl = window.AI_THINKING === undefined ? 'LOW' : window.AI_THINKING;
+  if (lvl && !NO_THINK[modelName]) gc.thinkingConfig = { thinkingLevel: lvl };
+  const model = (window.__getModel || FB.getGenerativeModel)(AI, { model: modelName, generationConfig: gc }, { timeout: 170000 });
+  try {
+    const res = await model.generateContent([prompt, { inlineData: { data: b64, mimeType: mime } }]);
+    return JSON.parse(res.response.text());
+  } catch (e) {
+    if (gc.thinkingConfig && /\b400\b/.test(String(e.message)) && /think/i.test(String(e.message))) { NO_THINK[modelName] = 1; return askOnce(prompt, schema, b64, mime, modelName); }
+    throw e;
+  }
 }
 async function askAI(prompt, schema, b64, mime, modelName) {
   const models = [modelName || window.AI_MODEL || 'gemini-3.8-flash'].concat(window.AI_FALLBACK || []);
@@ -810,4 +819,9 @@ loadDB();
 window.addEventListener('online', syncNow);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncNow(); if (TAB === 'home' && !STACK.length) rerender(); } });
 if (!initFirebase()) render(); else document.getElementById('view').innerHTML = '<div class="empty">Caricamento…</div>';
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => { });
+  // quando arriva una versione nuova dell'app, ricarica una volta per usarla subito
+  let reloaded = false; const hadCtrl = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !reloaded && !IMP) { reloaded = true; location.reload(); } });
+}

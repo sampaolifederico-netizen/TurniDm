@@ -1,5 +1,5 @@
 // Cache dell'app per l'uso offline. I dati non passano da qui (vanno a Firebase).
-const CACHE = 'turni-v5';
+const CACHE = 'turni-v6';
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'config.js', 'turni.js', 'manifest.json', 'icon-192.png', 'icon-512.png', 'logo-dm.png',
   'lib/xlsx.full.min.js', 'lib/firebase.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
@@ -10,7 +10,8 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== self.location.origin) return;
-  e.respondWith(fetch(e.request).then(r => {
+  // no-cache: chiede sempre al server se c'è una versione nuova (evita la cache HTTP di GitHub Pages)
+  e.respondWith(fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then(r => {
     const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r;
   }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('index.html'))));
 });
