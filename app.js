@@ -74,7 +74,7 @@ function initFirebase() {
 }
 function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
 // Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
-const VERSIONE = 'turni-v20';
+const VERSIONE = 'turni-v21';
 let ACC_DBG = [];
 async function checkAccess() {
   const em = emailOf(USER);
@@ -433,7 +433,7 @@ function delAccesso(i) {
 function exitView() { }
 function renderEmpty() {
   return `<div class="card"><h2>Benvenuto!</h2><p>Qui trovi i tuoi turni settimana per settimana.</p>
-    <p class="muted">Per iniziare carica il planning: foto, screenshot o file Excel.</p>
+    <p class="muted">Per iniziare carica il planning: PDF, foto, screenshot o file Excel.</p>
     <button class="btn block" onclick="go('importa')">Importa file turni</button></div>`;
 }
 function moveWeek(n) { curMon = T.addDays(curMon || mondayOf(today()), 7 * n); rerender(); }
@@ -555,7 +555,7 @@ TABS.importa = {
   render() {
     if (READONLY) return `<div class="card muted">In consultazione non si possono importare planning.</div>`;
     const ws = [...DB.settimane].reverse();
-    return `<div class="card"><h2>Importa file turni</h2><div class="muted" style="margin-bottom:12px">Scegli il planning ricevuto: <b>foto o screenshot</b> (anche più di uno, una settimana per foto) oppure <b>file Excel</b>. L'app legge i turni di tutti e prima di salvare ti mostra cosa ha letto.</div>
+    return `<div class="card"><h2>Importa file turni</h2><div class="muted" style="margin-bottom:12px">Scegli il planning ricevuto: <b>PDF, foto o screenshot</b> (anche più di uno, una settimana per foto) oppure <b>file Excel</b>. L'app legge i turni di tutti e prima di salvare ti mostra cosa ha letto.</div>
       <button class="btn block" onclick="pickFiles()">Importa file turni</button>
 </div>
       <div class="card muted"><b>Come legge le foto.</b> L'app legge la foto direttamente sul telefono, senza mandarla a nessun servizio: trova la griglia, guarda casella per casella se c'è 1.0 o 0.5 e legge nomi e settimana. Un giorno viene accettato solo se ogni casella è riconosciuta con sicurezza e il totale ORE della riga torna. Altrimenti il giorno risulta <b class="bad">Non leggibile</b> e va controllato sull'originale (che resta sempre consultabile).</div>
@@ -564,7 +564,7 @@ TABS.importa = {
 };
 function pickFiles() {
   const i = document.createElement('input'); i.type = 'file'; i.multiple = true;
-  i.accept = 'image/*,.xlsx,.xls,.xlsm,.ods,.csv';
+  i.accept = 'image/*,.pdf,application/pdf,.xlsx,.xls,.xlsm,.ods,.csv';
   i.onchange = () => importFiles([...i.files]); i.click();
 }
 function delWeek(id) {
@@ -610,7 +610,14 @@ async function processItem(it) {
         it.settimane.forEach(w => { w.fonte = 'Excel'; T.verify(w, null); });
         if (!it.settimane.length) throw new Error('Non trovo il planning (intestazioni orarie e nomi) nel file');
       } else if (isPdf(f)) {
-        throw new Error('I PDF non si possono leggere: manda una foto o uno screenshot del planning');
+        LETTURA_STATUS = msg => { it.msg = msg; showImport(); };
+        LETTURA_STATUS('Apro il PDF…');
+        const pg = await pdfPagina(f);
+        it.mime = 'image/jpeg'; it.data = pg.jpeg; // nell'archivio va l'immagine della pagina (il PDF può superare 1 MB)
+        const w = await readImageData(pg.img);
+        LETTURA_STATUS = null;
+        w.fonte = 'PDF';
+        it.settimane = [w];
       } else if (/^image\//.test(f.type)) {
         const raw = await readB64(f), mime = f.type || 'image/jpeg';
         it.mime = 'image/jpeg';
@@ -681,14 +688,54 @@ async function readLocal(b64, mime) {
   const bmp = await createImageBitmap(blob);
   const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
   const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0);
+  return readImageData(ctx.getImageData(0, 0, c.width, c.height));
+}
+async function readImageData(img) {
   await new Promise(r => setTimeout(r, 30)); // lascia aggiornare lo stato a schermo
   const noti = new Set(); if (ME()) noti.add(ME());
   (PROFILI || []).forEach(p => p.nome && noti.add(p.nome));
   DB.settimane.forEach(w => (w.ordine || []).forEach(n => noti.add((w.nomi && w.nomi[n]) || n)));
-  const A = await LETTORE.leggi(ctx.getImageData(0, 0, c.width, c.height), { nomiNoti: [...noti] });
+  const A = await LETTORE.leggi(img, { nomiNoti: [...noti] });
   if (!A || A.errore) throw new Error(A && A.errore ? A.errore : 'Foto non riconosciuta');
   const w = T.weekFromAI(A);
   return T.verify(w, null);
+}
+
+// PDF: la prima pagina diventa un'immagine larga come le foto su cui è tarato il lettore
+let PDFJS = null;
+async function pdfPagina(file) {
+  if (!PDFJS) { PDFJS = await import('./lib/pdf.min.mjs'); PDFJS.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs'; }
+  const doc = await PDFJS.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  try {
+    const page = await doc.getPage(1), v1 = page.getViewport({ scale: 1 });
+    // Se la pagina è una foto messa nel PDF, la ridisegno alla sua risoluzione originale (1 pixel = 1 pixel)
+    const nat = await pdfScalaFoto(page);
+    const scale = nat || PDF_LARGHEZZA / v1.width, vp = page.getViewport({ scale });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    let testo = []; try { testo = (await page.getTextContent()).items.map(t => t.str).filter(x => x.trim()); } catch (e) { }
+    window._PDF_TESTO = testo; // per capire se il PDF ha il testo vero (esportato da Excel) o è una foto
+    return { img: ctx.getImageData(0, 0, c.width, c.height), jpeg: c.toDataURL('image/jpeg', 0.85).split(',')[1], pagine: doc.numPages, testo };
+  } finally { doc.destroy(); }
+}
+const PDF_LARGHEZZA = 1060;
+async function pdfScalaFoto(page) {
+  try {
+    const ops = await page.getOperatorList(), O = PDFJS.OPS, v = page.getViewport({ scale: 1 });
+    let m = [1, 0, 0, 1, 0, 0]; const st = [], mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+    let best = null;
+    ops.fnArray.forEach((fn, k) => {
+      const a = ops.argsArray[k];
+      if (fn === O.save) st.push(m); else if (fn === O.restore) m = st.pop() || [1, 0, 0, 1, 0, 0]; else if (fn === O.transform) m = mul(m, a);
+      else if (fn === O.paintImageXObject || fn === O.paintJpegXObject) {
+        const wPx = a[1], dispW = Math.hypot(m[0], m[1]);
+        if (wPx && dispW > v.width * 0.6 && (!best || dispW > best.dispW)) best = { wPx, dispW };
+      }
+    });
+    if (!best) return null;
+    return Math.min(4, best.wPx / best.dispW);
+  } catch (e) { return null; }
 }
 
 // ---------- BACKUP ----------
