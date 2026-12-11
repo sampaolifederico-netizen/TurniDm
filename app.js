@@ -285,11 +285,11 @@ TABS.home = {
     if (!ME()) return renderChiSei();
     const t = today(), idx = dayIndex();
     if (!curMon) curMon = mondayOf(t);
-    let h = '';
+    let h = whoamiHtml();
     // oggi / prossimo turno
     if (curMon === mondayOf(t)) {
       const o = idx[t], dom = idx[T.addDays(t, 1)];
-      const box = (lbl, x, d) => { if (!x) return `<div><div class="muted">${lbl}</div><div class="orario off">Nessun turno caricato</div></div>`; const c = T.calcDay(x.g); return `<div onclick="openDay('${d}')"><div class="muted">${lbl} · ${dShort(d)}</div>${orarioHtml(c)}</div>`; };
+      const box = (lbl, x, d) => { if (!x) return `<div><div class="muted">${lbl} · ${dShort(d)}</div><div class="orario off none">Nessun turno caricato</div></div>`; const c = T.calcDay(x.g); return `<div onclick="openDay('${d}')"><div class="muted">${lbl} · ${dShort(d)}</div>${orarioHtml(c)}</div>`; };
       h += `<div class="card hero-day grid2">${box('Oggi', o, t)}${box('Domani', dom, T.addDays(t, 1))}</div>`;
     }
     const daVer = Object.values(idx).filter(x => x.g.data >= t && T.calcDay(x.g).stato === 'illeggibile').map(x => x.g.data).sort();
@@ -300,7 +300,7 @@ TABS.home = {
       h += `<div class="card muted">Nessun planning per questa settimana. ${mondayOf(t) <= curMon ? 'Quando arriva, caricalo da <b>Importa</b>.' : ''}</div>`;
       return h;
     }
-    h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">${READONLY ? 'Turni di ' + esc(VIEW.label) : 'I miei turni'}</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutti</button></div>`;
+    h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">${READONLY ? 'Turni di ' + esc(VIEW.label) : 'I miei turni'}</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutte le colleghe</button></div>`;
     h += `<button class="btn orig block" onclick="openAllegato('${w.id}')">📄 Vedi la foto originale del planning</button>`;
     if (vista === 'tutti') return h + renderTutti(w, t);
     const mine = mineOf(w);
@@ -319,17 +319,41 @@ TABS.home = {
   },
 };
 let vista = 'mie';
-// Tutti i colleghi, giorno per giorno (sola lettura)
+// Chi sei: nome nel planning e account, sempre visibili in cima alla settimana
+function whoamiHtml() {
+  if (READONLY) return '';
+  const n = nomeBello(ME()), em = !LOCAL && USER ? USER.email || '' : '';
+  return `<div class="whoami"><div class="av">${esc(n.charAt(0))}</div><div class="main"><div class="t">Sei <b>${esc(n)}</b></div>${em ? `<div class="s">${esc(em)}</div>` : ''}</div><button class="btn sec" onclick="chooseMe()">Cambia</button></div>`;
+}
+// Tutte le colleghe: per ogni giorno una barra oraria (7–23) per persona, come nel planning (sola lettura)
+const G0 = 7 * 60, G1 = 23 * 60;
+function ganttAxis() {
+  let x = '';
+  for (let h = 7; h <= 23; h += 2) x += `<span style="left:${((h * 60 - G0) / (G1 - G0) * 100).toFixed(2)}%">${h}</span>`;
+  return `<div class="g-row g-axis"><div class="g-name"></div><div class="g-track">${x}</div></div>`;
+}
 function renderTutti(w, t) {
-  const me = myKey(w);
-  return w.persone[w.ordine[0]].map((_, i) => {
+  const me = myKey(w), pct = m => ((Math.min(Math.max(m, G0), G1) - G0) / (G1 - G0) * 100).toFixed(2);
+  const ord = me ? [me].concat(w.ordine.filter(n => n !== me)) : w.ordine;
+  return `<div class="muted" style="margin:0 2px 10px">Le barre mostrano l'orario di ognuna dalle 7 alle 23. Tocca una riga per i dettagli.</div>` + w.persone[w.ordine[0]].map((_, i) => {
     const data = T.addDays(w.da, i);
-    const rows = w.ordine.map(n => ({ n, c: T.calcDay(w.persone[n][i]) }));
-    const lav = rows.filter(r => r.c.stato === 'turno').sort((a, b) => a.c.inizio - b.c.inizio || a.c.fine - b.c.fine);
-    const ill = rows.filter(r => r.c.stato === 'illeggibile');
-    const off = rows.filter(r => r.c.stato !== 'turno' && r.c.stato !== 'illeggibile' && r.c.stato !== 'vuoto');
-    const line = r => `<div class="item ${r.n === me ? 'me' : ''}" onclick="openOther('${w.id}','${esc(r.n)}',${i})"><div class="main"><div class="t">${esc(nomeW(w, r.n))}</div></div><div class="r">${r.c.stato === 'turno' ? `<b>${fm(r.c.inizio)} – ${fm(r.c.fine)}</b>` : r.c.stato === 'illeggibile' ? '<b class="bad">Non leggibile</b>' : `<span class="muted">${esc(T.statoLabel(r.c))}</span>`}</div></div>`;
-    return `<div class="list"><div class="yh">${GG[i]} ${dShort(data)}${data === t ? ' · oggi' : ''}</div>${lav.map(line).join('')}${ill.map(line).join('')}${off.length ? `<div class="item"><div class="main muted">${off.map(r => esc(nomeW(w, r.n)) + ' (' + esc(T.statoLabel(r.c).toLowerCase()) + ')').join(', ')}</div></div>` : ''}</div>`;
+    const rows = ord.map(n => ({ n, c: T.calcDay(w.persone[n][i]) }));
+    const rank = r => r.c.stato === 'turno' ? 0 : r.c.stato === 'illeggibile' ? 1 : 2;
+    const sorted = rows.filter(r => r.n === me).concat(rows.filter(r => r.n !== me).sort((a, b) => rank(a) - rank(b) || (a.c.inizio || 0) - (b.c.inizio || 0)));
+    const nLav = rows.filter(r => r.c.stato === 'turno').length;
+    const line = r => {
+      let tr;
+      if (r.c.stato === 'turno') {
+        const l = +pct(r.c.inizio), wd = +pct(r.c.fine) - l, txt = `${fm(r.c.inizio)}–${fm(r.c.fine)}`;
+        // l'orario sta dentro la barra se c'è spazio, altrimenti accanto dal lato più libero
+        const pos = r.c.fine - r.c.inizio >= 300 ? `class="g-lbl in" style="left:${l}%;width:${wd.toFixed(2)}%"` : l > 100 - l - wd ? `class="g-lbl" style="right:${(100 - l + 1).toFixed(2)}%"` : `class="g-lbl" style="left:${(l + wd + 1).toFixed(2)}%"`;
+        tr = `<div class="g-bar" style="left:${l}%;width:${wd.toFixed(2)}%"></div><span ${pos}>${txt}</span>`;
+      }
+      else if (r.c.stato === 'illeggibile') tr = `<div class="g-ill">Non leggibile</div>`;
+      else tr = `<div class="g-off">${esc(r.c.stato === 'vuoto' ? '–' : T.statoLabel(r.c))}</div>`;
+      return `<div class="g-row ${r.n === me ? 'me' : ''}" onclick="openOther('${w.id}','${esc(r.n)}',${i})"><div class="g-name">${esc(nomeW(w, r.n))}</div><div class="g-track">${tr}</div></div>`;
+    };
+    return `<div class="list gantt ${data === t ? 'is-today' : ''}"><div class="yh">${GG[i]} ${dShort(data)}${data === t ? ' · oggi' : ''}<span class="cnt">${nLav} al lavoro</span></div>${ganttAxis()}${sorted.map(line).join('')}</div>`;
   }).join('') + `<button class="btn sec block" onclick="openAllegato('${w.id}')">Vedi il planning originale</button>`;
 }
 function nomeW(w, k) { return String((w.nomi && w.nomi[k]) || k).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
