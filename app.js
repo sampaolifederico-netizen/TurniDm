@@ -39,7 +39,7 @@ function saveDB(opts) {
 
 // ---- Firebase ----
 let READONLY = false, VIEW = null, OWN = null, NEGATO = false, ACCESSO = 'attesa'; // consultazione (admin) dei turni di un altro account
-let fbApp = null, fbAuth = null, fbDb = null, USER = null, unsubSnap = null, AI = null;
+let fbApp = null, fbAuth = null, fbDb = null, USER = null, unsubSnap = null;
 const SYNC = { state: 'off', at: null, msg: '' };
 function cfg() { return window.FB_CONFIG || null; }
 const LOCAL = !cfg();
@@ -55,10 +55,6 @@ function paintSync() {
 function initFirebase() {
   if (!cfg() || typeof FB === 'undefined') return false;
   fbApp = FB.initializeApp(cfg());
-  if (window.RECAPTCHA_KEY) {
-    try { FB.initializeAppCheck(fbApp, { provider: new FB.ReCaptchaEnterpriseProvider(window.RECAPTCHA_KEY), isTokenAutoRefreshEnabled: true }); } catch (e) { console.warn(e); }
-    try { AI = FB.getAI(fbApp, { backend: new FB.GoogleAIBackend(), useLimitedUseAppCheckTokens: true }); } catch (e) { console.warn(e); }
-  }
   fbAuth = FB.getAuth(fbApp);
   fbDb = FB.getFirestore(fbApp);
   FB.onAuthStateChanged(fbAuth, u => {
@@ -156,10 +152,6 @@ function logout() {
 // L'elenco degli account ammessi sta nelle regole di Firestore (non nel codice pubblico):
 // se il database rifiuta l'accesso, l'account non è autorizzato.
 function autorizzato() { return LOCAL || ACCESSO === 'ok'; }
-// Limite giornaliero di letture con Gemini (protezione contro usi anomali)
-const MAX_FOTO_GIORNO = +window.MAX_FOTO_GIORNO || 20;
-function fotoOggi() { return +LS.getItem('turni-ai-' + today()) || 0; }
-function contaFoto() { LS.setItem('turni-ai-' + today(), String(fotoOggi() + 1)); }
 function renderGate() {
   return `<div class="login"><img src="icon-192.png" width="96" height="96" style="border-radius:20px;box-shadow:0 1px 4px rgba(0,0,0,.15)"><h2>Turni</h2><p class="muted">Accedi per vedere i tuoi turni.</p>
     <button class="btn block gbtn" onclick="loginGoogle()"><span class="g">G</span> Accedi con Google</button>
@@ -525,17 +517,17 @@ TABS.importa = {
   title: 'Importa',
   render() {
     if (READONLY) return `<div class="card muted">In consultazione non si possono importare planning.</div>`;
-    const aiOk = !!AI, ws = [...DB.settimane].reverse();
-    return `<div class="card"><h2>Importa file turni</h2><div class="muted" style="margin-bottom:12px">Scegli il planning ricevuto: <b>foto o screenshot</b> (anche più di uno, una settimana per foto), <b>PDF</b> o <b>file Excel</b>. L'app legge i turni di tutti e prima di salvare ti mostra cosa ha letto.</div>
+    const ws = [...DB.settimane].reverse();
+    return `<div class="card"><h2>Importa file turni</h2><div class="muted" style="margin-bottom:12px">Scegli il planning ricevuto: <b>foto o screenshot</b> (anche più di uno, una settimana per foto) oppure <b>file Excel</b>. L'app legge i turni di tutti e prima di salvare ti mostra cosa ha letto.</div>
       <button class="btn block" onclick="pickFiles()">Importa file turni</button>
-      ${aiOk ? '' : `<div class="muted" style="margin-top:8px">${LOCAL ? 'Per leggere foto e PDF serve collegare l\'app al database (config.js). Per ora si possono importare solo file Excel.' : 'Lettura di foto e PDF non attiva: manca la chiave App Check (config.js). I file Excel funzionano.'}</div>`}</div>
-      <div class="card muted"><b>Come legge le foto.</b> Ogni foto viene letta due volte in modo indipendente: una casella per casella, una chiedendo direttamente entrata e uscita. Un giorno viene accettato solo se le due letture coincidono e il totale ORE della riga torna. Altrimenti il giorno risulta <b class="bad">Non leggibile</b> e va controllato sull'originale (che resta sempre consultabile).</div>
+</div>
+      <div class="card muted"><b>Come legge le foto.</b> L'app legge la foto direttamente sul telefono, senza mandarla a nessun servizio: trova la griglia, guarda casella per casella se c'è 1.0 o 0.5 e legge nomi e settimana. Un giorno viene accettato solo se ogni casella è riconosciuta con sicurezza e il totale ORE della riga torna. Altrimenti il giorno risulta <b class="bad">Non leggibile</b> e va controllato sull'originale (che resta sempre consultabile).</div>
       ${ws.length ? `<div class="list"><div class="yh">Settimane caricate</div>${ws.map(w => `<div class="item"><div class="main" onclick="curMon='${w.da}';go('home')"><div class="t">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}</div><div class="s">${esc(w.fonte || '')}${w.importataIl ? ' · caricata il ' + new Date(w.importataIl).toLocaleDateString('it-IT') : ''}</div></div><button class="btn sec" style="padding:7px 10px;font-size:13px" onclick="openAllegato('${w.id}')">📄 Foto</button><button class="icon-btn" style="color:var(--text2);font-size:18px" onclick="delWeek('${w.id}')" aria-label="Elimina">🗑</button></div>`).join('')}</div>` : ''}`;
   },
 };
 function pickFiles() {
   const i = document.createElement('input'); i.type = 'file'; i.multiple = true;
-  i.accept = 'image/*,application/pdf,.pdf,.xlsx,.xls,.xlsm,.ods,.csv';
+  i.accept = 'image/*,.xlsx,.xls,.xlsm,.ods,.csv';
   i.onchange = () => importFiles([...i.files]); i.click();
 }
 function delWeek(id) {
@@ -576,35 +568,35 @@ async function processItem(it) {
         it.settimane = T.parseWorkbook(wb, XLSX);
         it.settimane.forEach(w => { w.fonte = 'Excel'; T.verify(w, null); });
         if (!it.settimane.length) throw new Error('Non trovo il planning (intestazioni orarie e nomi) nel file');
-      } else if (isPdf(f) || /^image\//.test(f.type)) {
-        if (!AI) throw new Error('Lettura di foto e PDF non attiva');
-        if (!autorizzato()) throw new Error('Account non abilitato');
-        if (fotoOggi() >= MAX_FOTO_GIORNO) throw new Error('Raggiunto il limite di ' + MAX_FOTO_GIORNO + ' letture al giorno. Riprova domani.');
-        const raw = await readB64(f), mime = isPdf(f) ? 'application/pdf' : (f.type || 'image/jpeg');
-        it.mime = isPdf(f) ? 'application/pdf' : 'image/jpeg';
-        it.data = isPdf(f) ? raw : await shrinkImage(f, 2200, 0.85);
-        if (it.data.length > MAX_CLOUD && !isPdf(f)) it.data = await shrinkImage(f, 1700, 0.75);
-        AI_STATUS = msg => { it.msg = msg; showImport(); };
-        const w = await readWithAI(raw, mime);
-        AI_STATUS = null; contaFoto();
-        w.fonte = isPdf(f) ? 'PDF' : 'Foto';
+      } else if (isPdf(f)) {
+        throw new Error('I PDF non si possono leggere: manda una foto o uno screenshot del planning');
+      } else if (/^image\//.test(f.type)) {
+        const raw = await readB64(f), mime = f.type || 'image/jpeg';
+        it.mime = 'image/jpeg';
+        it.data = await shrinkImage(f, 2200, 0.85);
+        if (it.data.length > MAX_CLOUD) it.data = await shrinkImage(f, 1700, 0.75);
+        LETTURA_STATUS = msg => { it.msg = msg; showImport(); };
+        const w = await readLocal(raw, mime);
+        LETTURA_STATUS = null;
+        w.fonte = 'Foto';
         it.settimane = [w];
       } else throw new Error('Formato non supportato');
       it.stato = 'ok';
-    } catch (e) { AI_STATUS = null; it.stato = 'errore'; it.errore = e.message || String(e); console.error(e, e.cause); }
+    } catch (e) { LETTURA_STATUS = null; it.stato = 'errore'; it.errore = e.message || String(e); console.error(e, e.cause); }
     showImport();
   }
 }
+function nCorr(w) { return w.ordine.reduce((a, n) => a + w.persone[n].filter(g => g.corr).length, 0); }
 function showImport() {
   let h = `<h3>Importa file turni</h3>`;
   IMP.forEach((it, k) => {
     h += `<div class="prev-week"><div class="hd"><span class="grow">${esc(it.nome)}</span>${it.stato === 'lettura' ? '<span class="spinner"></span>' : it.stato === 'attesa' ? '<span class="muted">in coda</span>' : it.stato === 'errore' ? '<span class="bad">errore</span>' : ''}</div>`;
-    if (it.stato === 'lettura') h += `<div class="muted" style="padding:8px 12px">${esc(it.msg || 'Lettura in corso (doppia verifica), può richiedere fino a un minuto…')}</div>`;
+    if (it.stato === 'lettura') h += `<div class="muted" style="padding:8px 12px">${esc(it.msg || 'Lettura in corso…')}</div>`;
     if (it.stato === 'errore') h += `<div class="bad" style="padding:8px 12px">${esc(it.errore)}</div><div style="padding:0 12px 10px"><button class="btn sec" onclick="retryItem(${k})">Riprova</button></div>`;
     (it.settimane || []).forEach(w => {
       const ex = weekByDa(w.da), me = ME() && w.persone[ME()] ? ME() : null, mine = me ? w.persone[me] : [];
       const ill = mine.filter(g => g.illeggibile).length, nAll = w.ordine.length, illAll = w.ordine.reduce((a, n) => a + w.persone[n].filter(g => g.illeggibile).length, 0);
-      h += `<div style="padding:6px 12px" class="muted">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}${ex ? ' · <b>già presente: verrà sostituita</b>' : ''}<br>Letti ${nAll} nomi: ${w.ordine.map(n => esc(w.nomi[n] || n)).join(', ')}${illAll ? ` · <span class="bad">${illAll} giorni non leggibili in totale</span>` : ''}${w.mancanti ? `<br><span class="bad">Nomi trovati solo dalla seconda lettura: ${w.mancanti.map(esc).join(', ')}</span>` : ''}</div>`;
+      h += `<div style="padding:6px 12px" class="muted">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}${ex ? ' · <b>già presente: verrà aggiornata</b>' + (nCorr(ex) ? ' (restano ' + nCorr(ex) + (nCorr(ex) === 1 ? ' correzione fatta' : ' correzioni fatte') + ' a mano)' : '') : ''}<br>Letti ${nAll} nomi: ${w.ordine.map(n => esc(w.nomi[n] || n)).join(', ')}${illAll ? ` · <span class="bad">${illAll} giorni non leggibili in totale</span>` : ''}${w.mancanti ? `<br><span class="bad">Nomi trovati solo dalla seconda lettura: ${w.mancanti.map(esc).join(', ')}</span>` : ''}</div>`;
       if (ME() && !me) h += `<div class="notebox" style="margin:8px 12px">Non trovo <b>${esc(nomeBello(ME()))}</b> in questo planning. Dopo il salvataggio potrai indicare il tuo nome per questa settimana.</div>`;
       if (me) h += `<div class="yh" style="padding:6px 12px">${esc(w.nomi[me] || me)}</div>`;
       h += mine.map((g, i) => { const c = T.calcDay(g); return `<div class="day"><div class="dd"><div class="wd">${GG3[i]}</div><div class="n">${pd(g.data).d}</div></div><div class="main">${orarioHtml(c)}<div class="s">${c.stato === 'illeggibile' ? esc(c.motivo) : dayBadges(c, null)}</div></div>${c.stato === 'turno' ? `<div class="h">${oreFmt(c.ore)}</div>` : ''}</div>`; }).join('');
@@ -614,7 +606,7 @@ function showImport() {
   });
   const done = IMP.every(it => it.stato === 'ok' || it.stato === 'errore'), n = IMP.reduce((a, it) => a + (it.settimane ? it.settimane.length : 0), 0);
   h += `<div class="row-btns"><button class="btn sec" onclick="closeSheet();IMP=null">Annulla</button>${done && n ? `<button class="btn" onclick="confirmImport()">Salva ${n === 1 ? 'la settimana' : n + ' settimane'}</button>` : ''}</div>`;
-  if (done && IMP.some(it => it.settimane && it.settimane.some(w => weekByDa(w.da)))) h += `<div class="muted" style="margin-top:8px">Sostituendo una settimana già presente, gli appunti restano; le correzioni manuali vengono tolte perché valeva il planning nuovo.</div>`;
+  if (done && IMP.some(it => it.settimane && it.settimane.some(w => weekByDa(w.da)))) h += `<div class="muted" style="margin-top:8px">Ricaricando una settimana già presente, i turni vengono riletti dal planning nuovo, ma appunti e correzioni fatte a mano restano. Per tornare all'orario del planning su un giorno corretto, apri il giorno e togli la correzione.</div>`;
   openSheet(h);
 }
 async function confirmImport() {
@@ -624,7 +616,7 @@ async function confirmImport() {
       const ex = weekByDa(w.da);
       w.id = ex ? ex.id : uid(); w.importataIl = now;
       w.allegato = it.data ? { nome: it.nome, mime: it.mime } : null;
-      w.ordine.forEach(n => w.persone[n].forEach((g, i) => { const o = ex && ex.persone[n] && ex.persone[n][i]; g.appunti = o ? o.appunti || '' : ''; }));
+      w.ordine.forEach(n => w.persone[n].forEach((g, i) => { const o = ex && ex.persone[n] && ex.persone[n][i]; g.appunti = o ? o.appunti || '' : ''; if (o && o.corr) g.corr = o.corr; }));
       if (ex) DB.settimane = DB.settimane.filter(x => x !== ex);
       DB.settimane.push(w);
       if (it.data) { const m = await saveAllegato(w.id, { mime: it.mime, nome: it.nome, data: it.data, savedAt: now }); if (m) msgs.push('Allegato ' + it.nome + ': ' + m); }
@@ -638,122 +630,22 @@ async function confirmImport() {
   go('home');
 }
 
-// ---------- Lettura di foto/PDF con Gemini (Firebase AI Logic) ----------
-const LAYOUT = `Il documento è il "PLANNING SETTIMANA" dei turni di un negozio (una settimana, numero "kw" in alto, date "DA:" e "A:" in alto nel formato mese/giorno/anno, es. 9/21/2026 = 21 settembre 2026).
-È diviso in 7 blocchi, uno per giorno: in alto LUN (a sinistra) e MAR (a destra); sotto MER e GIO; poi VEN e SAB; in basso a sinistra DOM (in basso a destra ci sono i totali, da ignorare). Il giorno di ogni blocco è scritto nella cella rosa "ORE LUN", "ORE MAR", ecc.
-Ogni blocco ha una riga per persona. Nei blocchi di SINISTRA il nome è scritto per intero (es. SERENA); nei blocchi di DESTRA c'è solo una sigla arancione (es. SE) e la persona sta sulla STESSA riga orizzontale che ha nel blocco di sinistra accanto. Attenzione a non confondere persone con nomi simili (es. SARA e SARAH, PAOLA e PAOLA L).
-Ogni blocco ha 16 colonne orarie. L'intestazione è su due righe: in alto l'ora di inizio (7, 8, … 22), sotto l'ora di fine (8, 9, … 23). La colonna "7/8" è la fascia dalle 7:00 alle 8:00.
-In ogni cella della riga c'è 1.0 (ora intera lavorata), 0.5 (mezz'ora lavorata) oppure niente. Alcune celle hanno sfondo colorato (azzurro/blu = GMN, verde = formazione, vedi eventuale legenda in fondo al foglio). Al posto degli orari può esserci un testo (RIPOSO, FERIE, CP, FNO, NON TIMBRI…), di solito nelle prime celle della riga.
-Dopo le 16 colonne c'è la colonna ORE (bianca, sotto la cella rosa) con il totale delle ore del giorno per quella persona.
-Per stabilire la colonna di una cella, guarda il numero dell'intestazione esattamente sopra di essa, nello stesso blocco; i numeri nelle celle sono allineati a destra della cella.`;
-const GIORNO_ENUM = ['LUN', 'MAR', 'MER', 'GIO', 'VEN', 'SAB', 'DOM'];
-function schemaA() {
-  const S = FB.Schema;
-  return S.object({
-    properties: {
-      kw: S.integer({ description: 'numero della settimana (kw)' }),
-      dal: S.string({ description: 'data DA: esattamente come scritta' }),
-      legenda: S.array({ items: S.object({ properties: { colore: S.enumString({ enum: ['blu', 'verde', 'azzurro', 'altro'] }), testo: S.string() } }) }),
-      persone: S.array({
-        description: 'tutte le persone, nell\'ordine in cui compaiono nel blocco LUN',
-        items: S.object({
-          properties: {
-            nome: S.string({ description: 'nome per intero come scritto nella colonna NOME a sinistra' }),
-            giorni: S.array({
-              description: 'esattamente 7 elementi, da LUN a DOM',
-              items: S.object({
-                properties: {
-                  giorno: S.enumString({ enum: GIORNO_ENUM }),
-                  celle: S.string({ description: 'celle orarie NON vuote della riga, da sinistra a destra, nel formato ora=valore[colore] separate da spazio: ora = numero in alto nell\'intestazione della colonna (7..22), valore = 1 o 0.5, colore facoltativo: b blu, v verde, a azzurro, x altro. Es. "13=1 14=1 15=0.5 16=1". Vuoto se nessuna.' }),
-                  nota: S.string({ description: 'testo scritto nella riga (RIPOSO, FERIE, CP…), vuoto se assente' }),
-                  ore_totali: S.number({ description: 'numero nella colonna ORE di quella riga' }),
-                  incerto: S.boolean({ description: 'true se anche solo una cella della riga non si legge con certezza' }),
-                },
-              }),
-            }),
-          },
-        }),
-      }),
-    },
-  });
-}
-function schemaB() {
-  const S = FB.Schema;
-  return S.object({
-    properties: {
-      kw: S.integer(), dal: S.string({ description: 'data DA: esattamente come scritta' }),
-      persone: S.array({
-        items: S.object({
-          properties: {
-            nome: S.string({ description: 'nome per intero come scritto nella colonna NOME a sinistra' }),
-            giorni: S.array({
-              description: 'esattamente 7 elementi, da LUN a DOM',
-              items: S.object({
-                properties: {
-                  giorno: S.enumString({ enum: GIORNO_ENUM }),
-                  stato: S.enumString({ enum: ['turno', 'riposo', 'ferie', 'altro', 'vuoto', 'illeggibile'] }),
-                  entrata: S.string({ description: 'HH:MM, vuoto se non lavora' }),
-                  uscita: S.string({ description: 'HH:MM, vuoto se non lavora' }),
-                  ore_totali: S.number({ description: 'numero nella colonna ORE di quella riga' }),
-                },
-              }),
-            }),
-          },
-        }),
-      }),
-    },
-  });
-}
-// Una chiamata a Gemini, con nuovi tentativi se il servizio è occupato e, alla fine, un modello di riserva.
-let AI_STATUS = null; // funzione per mostrare lo stato nell'anteprima
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-function busyErr(e) { const m = String((e && (e.message || e.code)) || ''); return /\[(429|500|502|503|504) ?\]|overloaded|UNAVAILABLE|RESOURCE_EXHAUSTED|Deadline|timed? ?out|network|Failed to fetch/i.test(m) && !/\[(400|401|403|404) ?\]/.test(m); }
-const NO_THINK = {}; // modelli che non accettano il livello di ragionamento
-async function askOnce(prompt, schema, b64, mime, modelName) {
-  const gc = { temperature: 0, responseMimeType: 'application/json', responseSchema: schema };
-  const lvl = window.AI_THINKING === undefined ? 'LOW' : window.AI_THINKING;
-  if (lvl && !NO_THINK[modelName]) gc.thinkingConfig = { thinkingLevel: lvl };
-  const model = (window.__getModel || FB.getGenerativeModel)(AI, { model: modelName, generationConfig: gc }, { timeout: 170000 });
-  try {
-    const res = await model.generateContent([prompt, { inlineData: { data: b64, mimeType: mime } }]);
-    return JSON.parse(res.response.text());
-  } catch (e) {
-    if (gc.thinkingConfig && /\b400\b/.test(String(e.message)) && /think/i.test(String(e.message))) { NO_THINK[modelName] = 1; return askOnce(prompt, schema, b64, mime, modelName); }
-    throw e;
-  }
-}
-async function askAI(prompt, schema, b64, mime, modelName) {
-  const models = [modelName || window.AI_MODEL || 'gemini-3.8-flash'].concat(window.AI_FALLBACK || []);
-  const waits = window.__aiWaits || [4000, 10000, 20000];
-  let last = null;
-  for (const m of models) {
-    for (let t = 0; t <= waits.length; t++) {
-      try { return await askOnce(prompt, schema, b64, mime, m); }
-      catch (e) {
-        last = e;
-        if (!busyErr(e)) { if (m === models[0]) throw e; break; } // errore vero: sul modello principale si ferma, su quelli di riserva passa oltre
-        if (t < waits.length) { AI_STATUS && AI_STATUS('Server AI sovraccarico, riprovo da solo tra ' + Math.round(waits[t] / 1000) + ' secondi…'); await sleep(waits[t]); }
-      }
-    }
-    if (models.indexOf(m) < models.length - 1) AI_STATUS && AI_STATUS('Server AI ancora sovraccarico, provo con un modello di riserva…');
-  }
-  const err = new Error('Server AI sovraccarico, riprova tra qualche minuto'); err.cause = last; throw err;
-}
-async function readWithAI(b64, mime) {
-  const pA = LAYOUT + `\n\nCOMPITO: leggi i turni di TUTTE le persone del planning. Per ogni persona e per ognuno dei 7 giorni elenca le celle orarie non vuote della sua riga, indicando per ciascuna l'ora di inizio della colonna (numero in alto nell'intestazione), il valore e il colore di sfondo se non è il giallo normale; riporta il testo eventuale e il totale ORE. Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Riporta anche la legenda dei colori se presente. Non inventare nulla: se qualcosa non si legge con certezza metti incerto=true.`;
-  const pB = LAYOUT + `\n\nCOMPITO: per TUTTE le persone del planning e per ognuno dei 7 giorni dimmi a che ora ENTRA e a che ora ESCE.
-Regole: entrata = ora di inizio della prima cella piena della riga, più 30 minuti se quella cella contiene 0.5 (es. 0.5 nella colonna 13/14 → 13:30; 1.0 nella colonna 13/14 → 13:00). Uscita = ora di fine dell'ultima cella piena, meno 30 minuti se contiene 0.5 (es. 1.0 nella colonna 19/20 → 20:00; 0.5 nella colonna 20/21 → 20:30). Ignora le pause in mezzo.
-Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Se nella riga c'è RIPOSO o FERIE indica lo stato; se la riga è vuota stato "vuoto". Se non riesci a leggere con certezza metti stato "illeggibile". Riporta anche il totale ORE della riga.`;
-  // controllo indipendente dai pixel della foto (non usa l'AI): quali caselle sono piene
-  let GR = null;
-  if (/^image\//.test(mime) && window.GRIGLIA) { try { GR = await GRIGLIA.daImmagine(b64, mime); } catch (e) { GR = { ok: false, motivo: 'immagine non analizzabile' }; } }
-  AI_STATUS && AI_STATUS('Prima lettura (casella per casella)…');
-  const A = await askAI(pA, schemaA(), b64, mime);
-  AI_STATUS && AI_STATUS('Seconda lettura (entrata e uscita)…');
-  const B = await askAI(pB, schemaB(), b64, mime, window.AI_MODEL_B);
-  // nota: il controllo con la riga TOT. è stato tolto: Gemini sbaglia spesso a leggerla e bloccava giorni giusti
-  const w = T.verify(T.weekFromAI(A), B);
-  return GR ? GRIGLIA.controlla(w, GR, T.H0) : w;
+// ---------- Lettura delle foto sul dispositivo (lettore locale, nessuna AI) ----------
+let LETTURA_STATUS = null; // funzione per mostrare lo stato nell'anteprima
+async function readLocal(b64, mime) {
+  if (!window.LETTORE) throw new Error('Lettore delle foto non disponibile');
+  LETTURA_STATUS && LETTURA_STATUS('Leggo la foto…');
+  const blob = await (await fetch('data:' + mime + ';base64,' + b64)).blob();
+  const bmp = await createImageBitmap(blob);
+  const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+  const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0);
+  await new Promise(r => setTimeout(r, 30)); // lascia aggiornare lo stato a schermo
+  const noti = new Set(); if (DB.profilo && DB.profilo.nome) noti.add(DB.profilo.nome);
+  DB.settimane.forEach(w => (w.ordine || []).forEach(n => noti.add((w.nomi && w.nomi[n]) || n)));
+  const A = await LETTORE.leggi(ctx.getImageData(0, 0, c.width, c.height), { nomiNoti: [...noti] });
+  if (!A || A.errore) throw new Error(A && A.errore ? A.errore : 'Foto non riconosciuta');
+  const w = T.weekFromAI(A);
+  return T.verify(w, null);
 }
 
 // ---------- BACKUP ----------

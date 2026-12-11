@@ -1,4 +1,4 @@
-// Configurazione del progetto Firebase (non è segreta: la protezione è data dal login, dalle regole del database e da App Check).
+// Configurazione del progetto Firebase (non è segreta: la protezione è data dal login e dalle regole del database).
 window.FB_CONFIG = {
   apiKey: "AIzaSyBcpnl8IVltLlsQycufHxnxvcBIRFVlUck",
   authDomain: "turnidm-2b8c4.firebaseapp.com",
@@ -7,13 +7,3 @@ window.FB_CONFIG = {
   messagingSenderId: "575196322378",
   appId: "1:575196322378:web:034aa24ab091e7903024b3"
 };
-// Chiave del sito reCAPTCHA Enterprise registrata in App Check (serve per usare Gemini).
-window.RECAPTCHA_KEY = '6LfjFkUuAAAAACBKnsA-efwIEQKJ-9RlFmsM2it0';
-// Modello Gemini usato per leggere foto e PDF dei turni (Firebase AI Logic).
-window.AI_MODEL = 'gemini-3.8-flash';
-// Modelli di riserva se quello principale è sovraccarico.
-window.AI_FALLBACK = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
-// Modello per la seconda lettura (indipendente). Un modello diverso riduce il rischio che sbaglino allo stesso modo.
-window.AI_MODEL_B = 'gemini-3.8-flash';
-// Massimo di foto/PDF letti con Gemini al giorno su ogni dispositivo.
-window.MAX_FOTO_GIORNO = 20;

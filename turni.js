@@ -68,7 +68,8 @@
     const idx = []; let ore = 0;
     for (let i = 0; i < NS; i++) { const v = +sl[i] || 0; if (v > 0) { idx.push(i); ore += v; } }
     const nota = (g.nota || '').trim(), N = nota.toUpperCase();
-    const out = { ore, nota, stato: 'turno', inizio: null, fine: null, tags: [], warn: null };
+    let oreCP = 0; for (let i = 0; i < NS; i++) if ((g.tag || {})[H0 + i] === 'CP') oreCP += +sl[i] || 0;
+    const out = { ore, oreCP, nota, stato: 'turno', inizio: null, fine: null, tags: [], warn: null };
     if (g.illeggibile) { out.stato = 'illeggibile'; out.motivo = g.illeggibile; return out; }
     if (!idx.length) {
       out.stato = /RIPOSO/.test(N) ? 'riposo' : /FERIE/.test(N) ? 'ferie' : /MALATT/.test(N) ? 'malattia' : nota ? 'altro' : 'vuoto';
@@ -87,9 +88,11 @@
       for (let k = 1; k < hs.length; k++) { if (hs[k] === p + 1) p = hs[k]; else { push(); s = p = hs[k]; } }
       push();
     });
-    if (g.oreFile !== null && g.oreFile !== undefined && Math.abs(g.oreFile - ore) > 0.01) out.warn = 'Nel file il totale è ' + g.oreFile + ' ore, dalle colonne ne risultano ' + ore;
+    if (g.oreFile !== null && g.oreFile !== undefined && !oreOk(g.oreFile, out)) out.warn = 'Nel file il totale è ' + g.oreFile + ' ore, dalle colonne ne risultano ' + ore;
     return out;
   }
+  // il totale ORE del file può contare o no le caselle CP
+  function oreOk(f, c) { return Math.abs(f - c.ore) < 0.01 || (c.oreCP > 0 && Math.abs(f - (c.ore - c.oreCP)) < 0.01); }
   function orario(c) { return c.inizio === null ? null : fmtMin(c.inizio) + ' – ' + fmtMin(c.fine); }
   function statoLabel(c) { return { riposo: 'Riposo', ferie: 'Ferie', malattia: 'Malattia', altro: c.nota || 'Altro', vuoto: '—', illeggibile: 'Non leggibile' }[c.stato] || ''; }
 
@@ -114,6 +117,7 @@
   // ---------- Risposta dell'AI (foto/PDF) -> settimana ----------
   function coloreLabel(col, legenda) {
     if (!col || col === 'nessuno') return null;
+    if (col === 'cp') return 'CP';
     const l = (legenda || []).find(x => x.colore === col && x.testo);
     if (l) return /form/i.test(l.testo) ? 'Formazione' : l.testo.trim().toUpperCase() === 'GMN' ? 'GMN' : l.testo.trim();
     return col === 'blu' || col === 'azzurro' ? 'GMN' : col === 'verde' ? 'Formazione' : null;
@@ -123,6 +127,8 @@
   function parseCelle(str) {
     const out = [], bad = [];
     String(str || '').trim().split(/[\s;]+|,(?=\s*\d{1,2}[=:])/).filter(Boolean).forEach(t => {
+      const cp = t.match(/^(\d{1,2})[=:]CP$/i); // casella con scritto CP: conta come 1.0 (deciso da Federico)
+      if (cp) { out.push({ ora: +cp[1], valore: 1, colore: 'cp' }); return; }
       const m = t.match(/^(\d{1,2})[=:](1(?:[.,]0)?|0?[.,]5)[\[(]?([bvgax]?)[\])]?$/i);
       if (!m) { bad.push(t); return; }
       out.push({ ora: +m[1], valore: parseFloat(m[2].replace(',', '.').replace(/^\./, '0.')), colore: COL[(m[3] || '').toLowerCase()] || 'nessuno' });
@@ -133,8 +139,8 @@
   function weekFromAI(j, fonte) {
     if (!j || !Array.isArray(j.persone)) throw new Error('Risposta non valida');
     const kw = parseInt(j.kw, 10) || null;
-    const da = lunedi(j.dal, kw);
-    if (!da) throw new Error('Non trovo le date della settimana');
+    const da = /^\d{4}-\d{2}-\d{2}$/.test(j.da || '') ? j.da : lunedi(j.dal, kw);
+    if (!da) throw new Error('Non trovo le date della settimana' + (j.avvisi && j.avvisi.length ? ': ' + j.avvisi.join('; ') : ''));
     const persone = {}, ordine = [], nomi = {};
     j.persone.forEach(p => {
       const nome = nameKey(p.nome); if (!nome || /^TOT/.test(nome) || nome === 'NOME') return;
@@ -152,7 +158,12 @@
         });
         d.nota = (g.nota || '').trim();
         d.oreFile = num(g.ore_totali);
+        if (g.verifica === 'colonne' && !g.incerto) d.oreDaColonne = true; // lettore locale: ORE illeggibile ma somma confermata dalla riga TOT.
         if (g.incerto) d.illeggibile = 'una o più caselle non si leggono con certezza';
+        (g.gmn || []).forEach(h => { if (h >= H0 && h < H0 + NS && d.slots[h - H0]) d.tag[h] = 'GMN'; });
+        (g.form || []).forEach(h => { if (h >= H0 && h < H0 + NS && d.slots[h - H0]) d.tag[h] = 'Formazione'; });
+        if (g.motivo && (g.incerto || /non leggibile/i.test(g.stato || ''))) d.illeggibile = g.motivo;
+        else if (/non leggibile/i.test(g.stato || '')) d.illeggibile = 'giorno non leggibile';
         if (pc.bad.length) d.illeggibile = (d.illeggibile ? d.illeggibile + '; ' : '') + 'caselle non interpretabili (' + pc.bad.join(', ') + ')';
         if (giorni[i]) d.illeggibile = 'giorno letto due volte';
         giorni[i] = d;
@@ -219,6 +230,7 @@
             d.slots[k] = n >= 0.75 ? 1 : 0.5;
             const f = fill(r, h.c + k);
             if (f && f !== base && f !== 'FFFF00' && f !== 'FFFFFF') d.tag[7 + k] = (parseInt(f.slice(4), 16) > parseInt(f.slice(2, 4), 16) + 40) ? 'GMN' : 'Formazione';
+          } else if (typeof v === 'string' && /^CP$/i.test(v.trim())) { d.slots[k] = 1; d.tag[7 + k] = 'CP'; testi.push('CP');
           } else if (v !== null && typeof v === 'string' && v.trim() && !/^x$/i.test(v.trim())) testi.push(v.trim());
         }
         d.nota = testi.join(' ');
@@ -255,8 +267,8 @@
         const c = calcFile(Object.assign({}, g, { illeggibile: null })), why = [];
         if (c.stato === 'vuoto' && !(g.oreFile === 0 && (!B || (pb[n] && pb[n][i] && num(pb[n][i].ore_totali) === 0)))) why.push('riga vuota o non letta');
         if (c.stato === 'turno') {
-          if (g.oreFile === null || g.oreFile === undefined) why.push('totale ORE non letto');
-          else if (Math.abs(g.oreFile - c.ore) > 0.01) why.push('il totale ORE (' + g.oreFile + ') non torna con le caselle (' + c.ore + ')');
+          if (g.oreFile === null || g.oreFile === undefined) { if (!g.oreDaColonne) why.push('totale ORE non letto'); }
+          else if (!oreOk(g.oreFile, c)) why.push('il totale ORE (' + g.oreFile + ') non torna con le caselle (' + c.ore + ')');
         }
         if (c.stato !== 'turno' && c.stato !== 'vuoto' && g.oreFile) why.push('giorno senza orari ma con ' + g.oreFile + ' ore');
         if (B) {
