@@ -1,139 +1,143 @@
 'use strict';
-/* Turni: i turni di lavoro letti dal planning settimanale. Dati sul dispositivo e, con l'accesso Google, su Firebase. */
+/* Turni: i turni di lavoro letti dal planning settimanale. Database condiviso su Firebase: un planning caricato vale per tutti;
+   ognuno corregge solo i propri giorni (l'admin tutto). Copia locale per l'uso offline. */
 const T = window.TURNI;
-function ME() { return DB && DB.profilo && DB.profilo.nome || null; }
-// chiave della propria riga in una settimana (nome scelto o nomi alternativi indicati per le settimane lette diversamente)
-function myKey(w) { const p = DB.profilo || {}; if (!p.nome) return null; if (w.persone[p.nome]) return p.nome; const a = (p.alias || {})[w.id]; return a && w.persone[a] ? a : null; }
+// Profilo dell'account (dal database): nome nel planning e se è admin. In locale (senza Firebase) il nome si sceglie a mano.
+let PROF = null;
+function isAdmin() { return !LOCAL && !!(PROF && PROF.admin); }
+function COME_ADMIN() { return !LOCAL && isAdmin() && !!(DB && DB.profilo && DB.profilo.comeAdmin); }
+function ME() { if (LOCAL || isAdmin()) return DB && DB.profilo && DB.profilo.nome || (PROF && PROF.nome) || null; return PROF && PROF.nome || null; }
+function canEdit(key) { return LOCAL || isAdmin() || (!!key && key === ME()); }
+function myKey(w) { const n = ME(); return n && w.persone[n] ? n : null; }
 function mineOf(w) { const k = myKey(w); return k ? w.persone[k] : null; }
 
-// ---------- Storage locale + cloud (Firebase) ----------
+// ---------- Copia locale ----------
 const LS = window.localStorage;
 let DB = null;
-function emptyDB() { return { version: 2, updatedAt: 0, profilo: { nome: null }, settimane: [] }; }
+function emptyDB() { return { version: 3, profilo: { nome: null }, settimane: [] }; }
 function loadDB() {
   const raw = LS.getItem('turni-data');
   try { DB = raw ? normalize(JSON.parse(raw)) : emptyDB(); } catch (e) { DB = emptyDB(); }
+  try { PROF = JSON.parse(LS.getItem('turni-prof') || 'null'); } catch (e) { PROF = null; }
+}
+function normWeek(w) {
+  w.id = w.id || w.da;
+  w.persone = w.persone || {}; w.ordine = (w.ordine || Object.keys(w.persone)).filter(n => w.persone[n]);
+  w.nomi = w.nomi || {};
+  w.ordine.forEach(n => w.persone[n] = w.persone[n].slice(0, 7));
+  w.ordine.forEach(n => w.persone[n].forEach((g, i) => { g.data = g.data || T.addDays(w.da, i); g.slots = Array.isArray(g.slots) ? g.slots : new Array(16).fill(0); g.tag = g.tag || {}; g.nota = g.nota || ''; g.appunti = g.appunti || ''; }));
+  return w;
 }
 function normalize(d) {
   if (!d || !Array.isArray(d.settimane)) throw new Error('File non valido');
-  d.updatedAt = +d.updatedAt || 0;
   d.profilo = d.profilo || { nome: null };
-  if (d.version !== 2) { d.profilo.nome = d.profilo.nome || 'SERENA'; d.settimane.forEach(w => { if (w.giorni && !w.persone) { w.persone = { SERENA: w.giorni }; w.ordine = ['SERENA']; delete w.giorni; } }); }
-  d.version = 2;
-  d.settimane.forEach(w => {
-    w.id = w.id || uid();
-    w.persone = w.persone || {}; w.ordine = (w.ordine || Object.keys(w.persone)).filter(n => w.persone[n]);
-    w.ordine.forEach(n => w.persone[n] = w.persone[n].slice(0, 7));
-    w.ordine.forEach(n => w.persone[n].forEach((g, i) => { g.data = g.data || T.addDays(w.da, i); g.slots = Array.isArray(g.slots) ? g.slots : new Array(16).fill(0); g.tag = g.tag || {}; g.nota = g.nota || ''; g.appunti = g.appunti || ''; }));
-  });
+  d.version = 3;
+  d.settimane.forEach(normWeek);
   d.settimane.sort((a, b) => a.da < b.da ? -1 : 1);
   return d;
 }
-function saveDB(opts) {
-  opts = opts || {};
-  if (READONLY) { toast('Sola lettura'); return; }
-  if (!opts.keepTime) DB.updatedAt = Date.now();
-  try { LS.setItem('turni-data', JSON.stringify(DB)); } catch (e) { toast('Errore nel salvataggio!'); }
-  if (!opts.keepTime) scheduleSync();
-}
+function saveLocal() { try { LS.setItem('turni-data', JSON.stringify(DB)); } catch (e) { toast('Memoria del dispositivo piena'); } }
+// In locale salva solo sul dispositivo; online le scritture passano da saveWeekCloud / saveCorrCloud.
+function saveDB() { saveLocal(); }
 
-// ---- Firebase ----
-let READONLY = false, VIEW = null, OWN = null, NEGATO = false, ACCESSO = 'attesa'; // consultazione (admin) dei turni di un altro account
-let fbApp = null, fbAuth = null, fbDb = null, USER = null, unsubSnap = null;
+// ---- Firebase: settimane/{lunedì}, correzioni/{lunedì}__{NOME}, allegati/{lunedì}, profili/{email} ----
+const READONLY = false, VIEW = null;
+let ACCESSO = 'attesa';
+let fbApp = null, fbAuth = null, fbDb = null, USER = null, unsubs = [];
 const SYNC = { state: 'off', at: null, msg: '' };
 function cfg() { return window.FB_CONFIG || null; }
 const LOCAL = !cfg();
-function lastSynced() { return +LS.getItem('turni-lastSynced') || 0; }
-function setLastSynced(t) { LS.setItem('turni-lastSynced', String(t)); }
-function userDoc() { return FB.doc(fbDb, 'utenti', USER.uid); }
 function setSync(state, msg) { SYNC.state = state; SYNC.msg = msg || ''; if (state === 'ok') SYNC.at = new Date(); paintSync(); }
 function paintSync() {
   const el = document.getElementById('syncDot'); if (!el) return;
   const m = { ok: ['✓', 'Sincronizzato'], busy: ['⟳', 'Sincronizzazione…'], err: ['!', 'Non sincronizzato: ' + SYNC.msg], off: ['', ''] }[SYNC.state];
   el.textContent = m[0]; el.title = m[1]; el.className = 'sync-' + SYNC.state;
 }
+function emailOf(u) { return String((u && u.email) || '').trim().toLowerCase(); }
 function initFirebase() {
   if (!cfg() || typeof FB === 'undefined') return false;
   fbApp = FB.initializeApp(cfg());
   fbAuth = FB.getAuth(fbApp);
   fbDb = FB.getFirestore(fbApp);
   FB.onAuthStateChanged(fbAuth, u => {
-    const prevUid = LS.getItem('turni-uid');
+    const prev = LS.getItem('turni-uid');
     USER = u;
     if (u) {
-      if (prevUid && prevUid !== u.uid) { LS.removeItem('turni-data'); LS.removeItem('turni-lastSynced'); loadDB(); idbClear(); }
+      if (prev && prev !== u.uid) { clearLocal(); loadDB(); }
       LS.setItem('turni-uid', u.uid);
-      ACCESSO = LS.getItem('turni-ok') === u.uid ? 'ok' : 'attesa';
-      if (u.emailVerified) { startSnapshot(); syncNow(); }
-    } else if (unsubSnap) { unsubSnap(); unsubSnap = null; }
+      ACCESSO = PROF && LS.getItem('turni-ok') === u.uid ? 'ok' : 'attesa';
+      if (u.emailVerified) checkAccess();
+    } else stopListen();
     render();
   });
   return true;
 }
-function startSnapshot() {
-  if (unsubSnap) unsubSnap();
-  unsubSnap = FB.onSnapshot(userDoc(), snap => {
-    if (snap.metadata.hasPendingWrites) return;
-    const r = snap.exists() ? snap.data() : null;
-    if (r && +r.updatedAt !== lastSynced()) syncNow();
-  }, e => setSync('err', e.code || e.message));
-}
-let syncing = false, syncAgain = false, syncTimer = null;
-function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 600); }
-async function syncNow() {
-  if (!USER || !fbDb || READONLY) return;
-  if (syncing) { syncAgain = true; return; }
-  syncing = true; setSync('busy');
+function clearLocal() { ['turni-data', 'turni-prof', 'turni-uid', 'turni-ok', 'turni-raw'].forEach(k => LS.removeItem(k)); idbClear(); PROF = null; }
+// Accesso: serve un profilo (profili/{email}) creato dall'admin. L'admin è riconosciuto perché solo lui può leggere l'elenco dei profili.
+async function checkAccess() {
+  const em = emailOf(USER);
   try {
-    const snap = await FB.getDoc(userDoc());
-    const remote = snap.exists() ? snap.data() : null;
-    const last = lastSynced(), L = DB.updatedAt || 0, localDirty = L > last;
-    if (!remote) { if (DB.settimane.length) { if (!L) DB.updatedAt = Date.now(), saveDB({ keepTime: true }); await pushRemote(); } }
-    else {
-      const Rt = +remote.updatedAt || 0, remoteChanged = Rt !== last;
-      if (remoteChanged && !localDirty) adoptRemote(remote, false);
-      else if (localDirty && !remoteChanged) await pushRemote();
-      else if (localDirty && remoteChanged) {
-        if (L >= Rt) { await saveConflict(remote.data, Rt, 'cloud'); await pushRemote(); }
-        else { await saveConflict(JSON.stringify(DB), L, 'questo dispositivo'); adoptRemote(remote, true); }
-        showConflict();
-      }
-    }
-    setSync('ok');
-    if (ACCESSO !== 'ok') { ACCESSO = 'ok'; LS.setItem('turni-ok', USER.uid); render(); }
-  } catch (e) {
-    if (e.code === 'permission-denied') { ACCESSO = 'negato'; LS.removeItem('turni-ok'); render(); }
-    setSync('err', navigator.onLine ? (e.code || e.message) : 'sei offline, i dati sono salvati qui e si sincronizzano appena torni online');
-  } finally {
-    syncing = false;
-    if (syncAgain) { syncAgain = false; syncNow(); }
-  }
+    let prof = null;
+    try { const s = await FB.getDoc(FB.doc(fbDb, 'profili', em)); if (s.exists()) prof = { nome: s.data().nome || null, admin: false }; } catch (e) { if (e.code !== 'permission-denied') throw e; }
+    try { await FB.getDocs(FB.query(FB.collection(fbDb, 'profili'), FB.limit(1))); prof = { nome: prof && prof.nome || null, admin: true }; } catch (e) { if (e.code !== 'permission-denied') throw e; }
+    if (!prof) { ACCESSO = 'negato'; LS.removeItem('turni-ok'); stopListen(); render(); return; }
+    PROF = prof; LS.setItem('turni-prof', JSON.stringify(PROF));
+    ACCESSO = 'ok'; LS.setItem('turni-ok', USER.uid);
+    startListen(); render();
+    if (PROF.admin) fetchProfili().then(() => { if (!ME()) rerender(); });
+  } catch (e) { setSync('err', navigator.onLine ? (e.code || e.message) : 'sei offline'); if (ACCESSO === 'ok') startListen(); render(); }
 }
-async function pushRemote() {
-  await FB.setDoc(userDoc(), { updatedAt: DB.updatedAt, data: JSON.stringify(DB), device: deviceName(), savedAt: new Date().toISOString(), email: USER.email || '', nome: (DB.profilo && DB.profilo.nome) || '' });
-  setLastSynced(DB.updatedAt);
+function stopListen() { unsubs.forEach(f => f()); unsubs = []; }
+// Dati grezzi dal database: settimane e correzioni, uniti in DB.settimane
+let RAW = { w: {}, c: {} };
+try { RAW = JSON.parse(LS.getItem('turni-raw') || 'null') || RAW; } catch (e) { }
+function startListen() {
+  stopListen(); setSync('busy');
+  const err = e => setSync('err', navigator.onLine ? (e.code || e.message) : 'sei offline');
+  let gotW = false, gotC = false;
+  unsubs.push(FB.onSnapshot(FB.collection(fbDb, 'settimane'), snap => {
+    const w = {}; snap.forEach(d => { w[d.id] = d.data(); }); RAW.w = w; gotW = true; if (gotC) rebuild();
+  }, err));
+  unsubs.push(FB.onSnapshot(FB.collection(fbDb, 'correzioni'), snap => {
+    const c = {}; snap.forEach(d => { c[d.id] = d.data(); }); RAW.c = c; gotC = true; if (gotW) rebuild();
+  }, err));
 }
-function adoptRemote(remote, quiet) {
-  const d = normalize(JSON.parse(remote.data)); d.updatedAt = +remote.updatedAt;
-  const had = DB.settimane.length > 0;
-  DB = d; saveDB({ keepTime: true }); setLastSynced(d.updatedAt);
-  rerender();
-  if (had && !quiet) toast('Turni aggiornati da ' + (remote.device || 'altro dispositivo'));
+function rebuild() {
+  try { LS.setItem('turni-raw', JSON.stringify(RAW)); } catch (e) { }
+  const ws = [];
+  Object.values(RAW.w).forEach(r => {
+    try {
+      const w = normWeek({ id: r.da, kw: r.kw, da: r.da, a: r.a, fonte: r.fonte || '', ordine: r.ordine || [], nomi: r.nomi || {}, persone: JSON.parse(r.persone || '{}'), allegato: r.allegato || null, importataIl: r.importataIl || null, caricataDa: r.caricataDa || '' });
+      ws.push(w);
+    } catch (e) { console.warn('settimana non valida', r && r.da, e); }
+  });
+  Object.values(RAW.c).forEach(c => {
+    const w = ws.find(x => x.da === c.settimana), days = w && w.persone[c.persona]; if (!days) return;
+    Object.keys(c.giorni || {}).forEach(i => { const g = days[+i], x = c.giorni[i]; if (!g || !x) return; if (x.corr) g.corr = x.corr; g.appunti = x.appunti || ''; });
+  });
+  ws.sort((a, b) => a.da < b.da ? -1 : 1);
+  DB.settimane = ws; saveLocal(); setSync('ok'); rerender();
 }
-async function saveConflict(data, t, from) { await FB.addDoc(FB.collection(fbDb, 'utenti', USER.uid, 'copie'), { data, updatedAt: t, from, savedAt: new Date().toISOString() }); }
-function showConflict() {
-  openSheet(`<h3>Modifiche su due dispositivi</h3><p>Hai modificato i dati su due dispositivi prima che si sincronizzassero. Ho tenuto la versione modificata per ultima. L'altra è salvata come copia di sicurezza: la trovi in Backup → Copie di sicurezza.</p><button class="btn block" onclick="closeSheet()">Ok</button>`);
+function weekDoc(w) {
+  const persone = {};
+  w.ordine.forEach(n => { persone[n] = w.persone[n].map(g => { const x = Object.assign({}, g); delete x.corr; delete x.appunti; return x; }); });
+  return { kw: w.kw || null, da: w.da, a: w.a, fonte: w.fonte || '', ordine: w.ordine, nomi: w.nomi || {}, persone: JSON.stringify(persone), allegato: w.allegato || null, importataIl: w.importataIl || new Date().toISOString(), caricataDa: emailOf(USER) };
+}
+async function saveWeekCloud(w) { await FB.setDoc(FB.doc(fbDb, 'settimane', w.da), weekDoc(w)); }
+// Correzioni e appunti di una persona in una settimana (un documento per persona e settimana)
+async function saveCorrCloud(w, key) {
+  const giorni = {};
+  w.persone[key].forEach((g, i) => { if (g.corr || g.appunti) giorni[i] = { corr: g.corr || null, appunti: g.appunti || '' }; });
+  await FB.setDoc(FB.doc(fbDb, 'correzioni', w.da + '__' + key), { settimana: w.da, persona: key, giorni, da: emailOf(USER), il: new Date().toISOString() });
+}
+async function delWeekCloud(w) {
+  const cs = await FB.getDocs(FB.query(FB.collection(fbDb, 'correzioni'), FB.where('settimana', '==', w.da)));
+  const b = FB.writeBatch(fbDb);
+  cs.forEach(d => b.delete(d.ref));
+  b.delete(FB.doc(fbDb, 'settimane', w.da)); b.delete(FB.doc(fbDb, 'allegati', w.da));
+  await b.commit();
 }
 function deviceName() { return /Android|iPhone|iPad/i.test(navigator.userAgent) ? 'telefono' : 'PC'; }
-async function showCopies() {
-  let cs = [];
-  try { const q = FB.query(FB.collection(fbDb, 'utenti', USER.uid, 'copie'), FB.orderBy('savedAt', 'desc'), FB.limit(10)); const res = await FB.getDocs(q); res.forEach(d => cs.push(Object.assign({ id: d.id }, d.data()))); }
-  catch (e) { toast('Impossibile leggere le copie: ' + (e.code || e.message)); return; }
-  window._copies = cs;
-  openSheet(`<h3>Copie di sicurezza</h3>${cs.length ? cs.map((c, i) => `<div class="item" style="padding:10px 0"><div class="main"><div class="t">${new Date(c.savedAt).toLocaleString('it-IT')}</div><div class="s">versione di: ${esc(c.from)}</div></div><button class="btn sec" onclick="dlCopy(${i})">Scarica</button></div>`).join('') : '<p class="muted">Nessuna copia.</p>'}
-    <p class="muted">Per ripristinarne una: scaricala e usa "Importa backup".</p><button class="btn block" onclick="closeSheet()">Chiudi</button>`);
-}
-function dlCopy(i) { const c = window._copies[i]; doExport('turni-copia-' + c.savedAt.slice(0, 16).replace(/[:T]/g, '-') + '.json', 'application/json', b64utf8(c.data)); }
 async function loginGoogle() {
   try { await FB.signInWithPopup(fbAuth, new FB.GoogleAuthProvider()); }
   catch (e) { if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') toast('Accesso non riuscito: ' + (e.code || e.message)); }
@@ -143,14 +147,11 @@ function logout() {
     <div class="row-btns"><button class="btn sec" onclick="closeSheet()">Annulla</button><button class="btn danger" id="loOk">Esci</button></div>`);
   document.getElementById('loOk').onclick = async () => {
     closeSheet();
-    if (DB.updatedAt > lastSynced()) { try { await syncNow(); } catch (e) { } }
-    await FB.signOut(fbAuth);
-    ['turni-data', 'turni-lastSynced', 'turni-uid', 'turni-ok'].forEach(k => LS.removeItem(k)); idbClear();
-    loadDB(); render();
+    stopListen(); await FB.signOut(fbAuth);
+    clearLocal(); PROFILI = null; RAW = { w: {}, c: {} }; loadDB(); render();
   };
 }
-// L'elenco degli account ammessi sta nelle regole di Firestore (non nel codice pubblico):
-// se il database rifiuta l'accesso, l'account non è autorizzato.
+// Accesso consentito solo agli account con un profilo creato dall'admin (vedi checkAccess).
 function autorizzato() { return LOCAL || ACCESSO === 'ok'; }
 function renderGate() {
   return `<div class="login"><img src="icon-192.png" width="96" height="96" style="border-radius:20px;box-shadow:0 1px 4px rgba(0,0,0,.15)"><h2>Turni</h2><p class="muted">Accedi per vedere i tuoi turni.</p>
@@ -171,7 +172,7 @@ async function signupEmail() {
   try { const c = await FB.createUserWithEmailAndPassword(fbAuth, em, pw); await FB.sendEmailVerification(c.user); toast('Ti ho mandato una email di conferma'); } catch (e) { toast(authErr(e)); }
 }
 async function resetPw() { const { em } = lCreds(); if (!em) return toast('Scrivi la tua email'); try { await FB.sendPasswordResetEmail(fbAuth, em); toast('Ti ho mandato una email per reimpostare la password'); } catch (e) { toast(authErr(e)); } }
-async function checkVerified() { try { await FB.reload(USER); USER = fbAuth.currentUser; if (USER.emailVerified) { await USER.getIdToken(true); syncNow(); } else toast('Email non ancora confermata'); } catch (e) { } render(); }
+async function checkVerified() { try { await FB.reload(USER); USER = fbAuth.currentUser; if (USER.emailVerified) { await USER.getIdToken(true); checkAccess(); } else toast('Email non ancora confermata'); } catch (e) { } render(); }
 async function resendVerify() { try { await FB.sendEmailVerification(USER); toast('Email di conferma inviata di nuovo'); } catch (e) { toast(authErr(e)); } }
 function renderVerify() {
   return `<div class="login"><h2>Conferma la tua email</h2><p class="muted">Ti abbiamo mandato un'email a <b>${esc(USER.email)}</b>. Apri il link che contiene (guarda anche nella posta indesiderata), poi torna qui.</p>
@@ -180,7 +181,7 @@ function renderVerify() {
 }
 
 // ---------- Allegati (file originale di ogni settimana) ----------
-// In locale: IndexedDB. Online: un documento per allegato in utenti/{uid}/allegati/{idSettimana}.
+// Copia sul dispositivo in IndexedDB. Online: un documento per allegato in allegati/{lunedì}, condiviso.
 let idbP = null;
 function idb() {
   if (!idbP) idbP = new Promise((ok, ko) => { const r = indexedDB.open('turni', 1); r.onupgradeneeded = () => r.result.createObjectStore('allegati'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
@@ -195,17 +196,19 @@ async function saveAllegato(id, rec) {
   await idbPut(id, rec);
   if (USER && fbDb) {
     if (rec.data.length > MAX_CLOUD) return 'troppo grande per essere salvato online: resta su questo dispositivo';
-    try { await FB.setDoc(FB.doc(fbDb, 'utenti', USER.uid, 'allegati', id), rec); } catch (e) { return 'non salvato online (' + (e.code || e.message) + ')'; }
+    try { await FB.setDoc(FB.doc(fbDb, 'allegati', id), rec); } catch (e) { return 'non salvato online (' + (e.code || e.message) + ')'; }
   }
   return null;
 }
 async function getAllegato(id) {
-  let r = READONLY ? null : await idbGet(id);
-  if (READONLY) { const s = await FB.getDoc(FB.doc(fbDb, 'utenti', VIEW.uid, 'allegati', id)); return s.exists() ? s.data() : null; }
-  if (!r && USER && fbDb) { const s = await FB.getDoc(FB.doc(fbDb, 'utenti', USER.uid, 'allegati', id)); if (s.exists()) { r = s.data(); await idbPut(id, r); } }
+  let r = await idbGet(id);
+  const w = DB.settimane.find(x => x.id === id);
+  // la copia locale vale solo se è dello stesso caricamento della settimana (qualcun altro può averla ricaricata)
+  if (r && w && w.importataIl && r.savedAt && r.savedAt < w.importataIl) r = null;
+  if (!r && USER && fbDb) { const s = await FB.getDoc(FB.doc(fbDb, 'allegati', id)); if (s.exists()) { r = s.data(); await idbPut(id, r); } }
   return r;
 }
-async function delAllegato(id) { await idbDel(id); if (USER && fbDb) { try { await FB.setDoc(FB.doc(fbDb, 'utenti', USER.uid, 'allegati', id), { eliminato: true, data: '' }); } catch (e) { } } }
+async function delAllegato(id) { await idbDel(id); }
 
 // ---------- Utilità ----------
 const MESI = ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
@@ -263,7 +266,7 @@ function render() {
   document.getElementById('logoutBtn').classList.toggle('hidden', LOCAL || !USER);
   if (gated) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderGate(); return; }
   if (!LOCAL && !USER.emailVerified) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderVerify(); return; }
-  if (!LOCAL && ACCESSO !== 'ok') { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = ACCESSO === 'negato' ? `<div class="login"><h2>Accesso non abilitato</h2><p class="muted">L'account <b>${esc(USER.email || '')}</b> non è ancora abilitato a usare l'app. Chiedi all'amministratore di aggiungerlo, poi riprova.</p><button class="btn block" onclick="syncNow()">Riprova</button><button class="btn sec block" style="margin-top:8px" onclick="FB.signOut(fbAuth)">Esci</button></div>` : '<div class="empty"><span class="spinner"></span>Verifico l\'accesso…</div>'; return; }
+  if (!LOCAL && ACCESSO !== 'ok') { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = ACCESSO === 'negato' ? `<div class="login"><h2>Accesso non abilitato</h2><p class="muted">L'account <b>${esc(USER.email || '')}</b> non è ancora abilitato a usare l'app. Chiedi all'amministratore di aggiungerlo, poi riprova.</p><button class="btn block" onclick="checkAccess()">Riprova</button><button class="btn sec block" style="margin-top:8px" onclick="FB.signOut(fbAuth)">Esci</button></div>` : '<div class="empty"><span class="spinner"></span>Verifico l\'accesso…</div>'; return; }
   const top = STACK[STACK.length - 1];
   document.getElementById('logoutBtn').classList.toggle('hidden', LOCAL || !USER);
   document.getElementById('backBtn').classList.toggle('hidden', !top);
@@ -282,12 +285,12 @@ TABS.home = {
   title: 'Turni',
   render() {
     if (!DB.settimane.length) return renderEmpty();
-    if (!ME()) return renderChiSei();
+    if (!ME() && !COME_ADMIN()) return renderChiSei();
     const t = today(), idx = dayIndex();
     if (!curMon) curMon = mondayOf(t);
     let h = whoamiHtml();
     // oggi / prossimo turno
-    if (curMon === mondayOf(t)) {
+    if (ME() && curMon === mondayOf(t)) {
       const o = idx[t], dom = idx[T.addDays(t, 1)];
       const box = (lbl, x, d) => { if (!x) return `<div><div class="muted">${lbl} · ${dShort(d)}</div><div class="orario off none">Nessun turno caricato</div></div>`; const c = T.calcDay(x.g); return `<div onclick="openDay('${d}')"><div class="muted">${lbl} · ${dShort(d)}</div>${orarioHtml(c)}</div>`; };
       h += `<div class="card hero-day grid2">${box('Oggi', o, t)}${box('Domani', dom, T.addDays(t, 1))}</div>`;
@@ -300,11 +303,12 @@ TABS.home = {
       h += `<div class="card muted">Nessun planning per questa settimana. ${mondayOf(t) <= curMon ? 'Quando arriva, caricalo da <b>Importa</b>.' : ''}</div>`;
       return h;
     }
-    h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">${READONLY ? 'Turni di ' + esc(VIEW.label) : 'I miei turni'}</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutte le colleghe</button></div>`;
+    if (!ME()) vista = 'tutti';
+    if (ME()) h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">${READONLY ? 'Turni di ' + esc(VIEW.label) : 'I miei turni'}</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutte le colleghe</button></div>`;
     h += `<button class="btn orig block" onclick="openAllegato('${w.id}')">📄 Vedi la foto originale del planning</button>`;
     if (vista === 'tutti') return h + renderTutti(w, t);
     const mine = mineOf(w);
-    if (!mine) return h + `<div class="card notebox">In questo planning non trovo <b>${esc(nomeBello(ME()))}</b>. Forse il nome è scritto in modo diverso: <a onclick="chooseAlias('${w.id}')" style="text-decoration:underline;font-weight:600">scegli il tuo nome per questa settimana</a>.</div><button class="btn sec block" onclick="openAllegato('${w.id}')">Vedi il planning originale</button>`;
+    if (!mine) return h + `<div class="card notebox">In questo planning non trovo <b>${esc(nomeBello(ME()))}</b>. Forse nella foto il nome è scritto in modo diverso: guarda il planning originale e avvisa l'admin.</div><button class="btn sec block" onclick="openAllegato('${w.id}')">Vedi il planning originale</button>`;
     let tot = 0, corr = false;
     h += `<div class="list">` + mine.map((g, i) => {
       const c = T.calcDay(g); if (c.corretto) corr = true; else if (c.stato === 'turno') tot += c.ore;
@@ -322,8 +326,8 @@ let vista = 'mie';
 // Chi sei: nome nel planning e account, sempre visibili in cima alla settimana
 function whoamiHtml() {
   if (READONLY) return '';
-  const n = nomeBello(ME()), em = !LOCAL && USER ? USER.email || '' : '';
-  return `<div class="whoami"><div class="av">${esc(n.charAt(0))}</div><div class="main"><div class="t">Sei <b>${esc(n)}</b></div>${em ? `<div class="s">${esc(em)}</div>` : ''}</div><button class="btn sec" onclick="chooseMe()">Cambia</button></div>`;
+  const n = ME() ? nomeBello(ME()) : 'Admin', em = !LOCAL && USER ? USER.email || '' : '';
+  return `<div class="whoami"><div class="av">${esc(n.charAt(0))}</div><div class="main"><div class="t">Sei <b>${esc(n)}</b></div>${em ? `<div class="s">${esc(em)}</div>` : ''}</div>${LOCAL || isAdmin() ? '<button class="btn sec" onclick="chooseMe()">Cambia</button>' : ''}</div>`;
 }
 // Tutte le colleghe: per ogni giorno una barra oraria (7–23) per persona, come nel planning (sola lettura)
 const G0 = 7 * 60, G1 = 23 * 60;
@@ -359,78 +363,70 @@ function renderTutti(w, t) {
 function nomeW(w, k) { return String((w.nomi && w.nomi[k]) || k).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
 function openOther(wid, n, i) {
   const w = DB.settimane.find(x => x.id === wid), g = w.persone[n][i];
-  if (n === myKey(w) && !READONLY) return openDay(g.data);
+  if (canEdit(n)) return openDay(g.data, wid, n);
   const c = T.calcDay(g);
   openSheet(`<h3>${esc(nomeW(w, n))} · ${dLong(g.data)}</h3><div class="card" style="background:var(--bg)">${orarioHtml(c)}<div class="s">${dayBadges(c, null)}</div>${c.stato === 'illeggibile' ? `<div class="muted bad" style="margin-top:6px">${esc(c.motivo || '')}</div>` : ''}${slotsHtml(g)}</div>
     <p class="muted">${READONLY ? 'Consultazione in sola lettura.' : 'I turni dei colleghi si possono solo consultare.'}</p>${g.appunti ? `<div class="notebox">✎ ${esc(g.appunti)}</div>` : ''}${(g.corr && g.corr.il) ? `<p class="muted">Orario corretto a mano.</p>` : ''}<button class="btn block" onclick="closeSheet()">Chiudi</button>`);
 }
+function nomiScelta() {
+  // In locale: tutti i nomi del planning. Online (admin): solo le persone abilitate in "Chi può accedere".
+  if (LOCAL) return allNames();
+  const s = new Set(); (PROFILI || []).forEach(p => p.nome && s.add(p.nome)); return [...s].sort();
+}
+function sceltaHtml() {
+  const ns = nomiScelta(), cur = ME();
+  const adm = !LOCAL && isAdmin() ? `<div class="item" onclick="setMe('')"><div class="main"><div class="t">Admin</div><div class="s">Nessun nome in evidenza: vedi tutte le colleghe</div></div>${!cur && COME_ADMIN() ? '<b>✓</b>' : '<div class="muted">›</div>'}</div>` : '';
+  return `<div class="list">${adm}${ns.map(n => `<div class="item" onclick="setMe('${esc(n)}')"><div class="main"><div class="t">${esc(nomeBello(n))}</div></div>${n === cur ? '<b>✓</b>' : '<div class="muted">›</div>'}</div>`).join('')}</div>`;
+}
 function renderChiSei() {
-  const ns = allNames();
-  return `<div class="card"><h2>Chi sei?</h2><p class="muted">Scegli il tuo nome come è scritto nel planning: l'app metterà in evidenza i tuoi turni e potrai correggere solo quelli.</p>
-    <div class="list">${ns.map(n => `<div class="item" onclick="setMe('${esc(n)}')"><div class="main"><div class="t">${esc(nomeBello(n))}</div></div><div class="muted">›</div></div>`).join('')}</div></div>`;
+  if (!LOCAL && !isAdmin()) return `<div class="card"><h2>Ciao!</h2><p class="muted">Il tuo account non è ancora associato a un nome del planning. Chiedi all'admin di associarlo: poi qui vedrai i tuoi turni.</p></div>`;
+  return `<div class="card"><h2>Chi sei?</h2><p class="muted">${LOCAL ? 'Scegli il nome da mettere in evidenza, come è scritto nel planning.' : 'Scegli come entrare. Qui compaiono solo le persone abilitate in Backup → Chi può accedere.'}</p>${sceltaHtml()}</div>`;
 }
-function chooseAlias(wid) {
-  const w = DB.settimane.find(x => x.id === wid);
-  openSheet(`<h3>Qual è il tuo nome in questa settimana?</h3><div class="list">${w.ordine.map(n => `<div class="item" onclick="setAlias('${wid}','${esc(n)}')"><div class="main"><div class="t">${esc(w.nomi[n] || n)}</div></div></div>`).join('')}</div><button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
-}
-function setAlias(wid, n) { DB.profilo.alias = DB.profilo.alias || {}; DB.profilo.alias[wid] = n; saveDB(); closeSheet(); rerender(); }
-function setMe(n) { DB.profilo.nome = n; DB.profilo.alias = {}; saveDB(); closeSheet(); toast('Ciao ' + nomeBello(n) + '!'); go('home'); }
+function setMe(n) { DB.profilo.nome = n || null; DB.profilo.comeAdmin = !n; saveLocal(); closeSheet(); toast(n ? 'Ciao ' + nomeBello(n) + '!' : 'Sei entrato come Admin'); go('home'); }
 async function chooseMe() {
-  if (READONLY) return toast('Sei in consultazione: torna ai tuoi turni');
-  const ns = allNames();
-  const others = await adminList();
-  if (!ns.length && !others.length) return toast('Prima importa un planning');
-  openSheet(`<h3>Chi sei?</h3>${ns.length ? `<p class="muted">Il tuo nome come è scritto nel planning.</p><div class="list">${ns.map(n => `<div class="item" onclick="setMe('${esc(n)}')"><div class="main"><div class="t">${esc(nomeBello(n))}</div></div>${n === ME() ? '<b>✓</b>' : ''}</div>`).join('')}</div>` : ''}
-    ${others.length ? `<div class="list"><div class="yh">Admin · consulta i turni di</div>${others.map((o, i) => `<div class="item" onclick="viewUser(${i})"><div class="main"><div class="t">${esc(o.label)}</div><div class="s">${esc(o.email)}</div></div><div class="muted">›</div></div>`).join('')}</div>` : ''}
+  if (!LOCAL && !isAdmin()) return;
+  if (!LOCAL) await fetchProfili();
+  if (LOCAL && !nomiScelta().length) return toast('Prima importa un planning');
+  openSheet(`<h3>Chi sei?</h3><p class="muted">${LOCAL ? 'Il nome come è scritto nel planning.' : 'Solo le persone abilitate.'}</p>${sceltaHtml()}
     <button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
 }
-// Admin: chi può accedere (documento config/accessi, scrivibile solo dall'admin secondo le regole)
-let ACCESSI = null;
+// Admin: chi può accedere = profili/{email} con il nome nel planning (scrivibili solo dall'admin, regole Firestore)
+let PROFILI = null;
+async function fetchProfili() {
+  if (LOCAL || !USER || !isAdmin()) return;
+  try { const r = await FB.getDocs(FB.collection(fbDb, 'profili')); const L = []; r.forEach(d => L.push({ email: d.id, nome: d.data().nome || '' })); L.sort((a, b) => a.email < b.email ? -1 : 1); PROFILI = L; }
+  catch (e) { }
+}
 async function loadAccessi() {
-  const box = document.getElementById('accessiBox'); if (!box || LOCAL || !USER || READONLY) return;
-  try { const d = await FB.getDoc(FB.doc(fbDb, 'config', 'accessi')); ACCESSI = d.exists() ? (d.data().emails || []) : []; }
-  catch (e) { ACCESSI = null; return; } // non admin
+  const box = document.getElementById('accessiBox'); if (!box || LOCAL || !USER || !isAdmin()) return;
+  await fetchProfili(); if (!PROFILI) return;
   paintAccessi();
 }
 function paintAccessi() {
-  const box = document.getElementById('accessiBox'); if (!box || !ACCESSI) return;
-  box.innerHTML = `<div class="card"><h2>Chi può accedere <span class="sub">· admin</span></h2><div class="muted" style="margin-bottom:8px">Solo queste email possono entrare nell'app (oltre a te).</div>
-    ${ACCESSI.length ? `<div class="list">${ACCESSI.map((e, i) => `<div class="item"><div class="main"><div class="t">${esc(e)}</div></div><button class="icon-btn" style="color:var(--neg);font-size:18px" onclick="delAccesso(${i})" aria-label="Togli">✕</button></div>`).join('')}</div>` : '<p class="muted">Nessuna email abilitata.</p>'}
-    <label class="f"><input id="newEmail" type="email" placeholder="email da abilitare"></label><button class="btn block" onclick="addAccesso()">Abilita</button></div>`;
+  const box = document.getElementById('accessiBox'); if (!box || !PROFILI) return;
+  const ns = allNames();
+  box.innerHTML = `<div class="card"><h2>Chi può accedere <span class="sub">· admin</span></h2><div class="muted" style="margin-bottom:8px">Solo queste email possono entrare. Ognuna è associata al suo nome nel planning e può correggere solo i propri turni.</div>
+    ${PROFILI.length ? `<div class="list">${PROFILI.map((p, i) => `<div class="item"><div class="main"><div class="t">${esc(p.email)}</div><div class="s">${p.nome ? esc(nomeBello(p.nome)) : '<span class="neg">nessun nome</span>'}</div></div><button class="icon-btn" style="color:var(--neg);font-size:18px" onclick="delAccesso(${i})" aria-label="Togli">✕</button></div>`).join('')}</div>` : '<p class="muted">Nessuna email abilitata.</p>'}
+    <label class="f">Email<input id="newEmail" type="email" placeholder="email da abilitare"></label>
+    <label class="f">Nome nel planning<input id="newNome" list="nomiList" placeholder="es. SERENA"><datalist id="nomiList">${ns.map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
+    <button class="btn block" onclick="addAccesso()">Abilita</button></div>`;
 }
-async function saveAccessi(list) { try { await FB.setDoc(FB.doc(fbDb, 'config', 'accessi'), { emails: list, aggiornato: new Date().toISOString() }); ACCESSI = list; paintAccessi(); return true; } catch (e) { toast('Non salvato: ' + (e.code || e.message)); return false; } }
 async function addAccesso() {
-  const e = document.getElementById('newEmail').value.trim().toLowerCase();
+  const e = document.getElementById('newEmail').value.trim().toLowerCase(), n = T.nameKey(document.getElementById('newNome').value);
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) return toast('Email non valida');
-  if (ACCESSI.includes(e)) return toast('Già abilitata');
-  if (await saveAccessi(ACCESSI.concat(e))) toast(e + ' abilitata');
+  if (!n) return toast('Scrivi il nome come nel planning');
+  try { await FB.setDoc(FB.doc(fbDb, 'profili', e), { nome: n, il: new Date().toISOString() }); toast(e + ' abilitata come ' + nomeBello(n)); loadAccessi(); }
+  catch (x) { toast('Non salvato: ' + (x.code || x.message)); }
 }
 function delAccesso(i) {
-  const e = ACCESSI[i];
-  openSheet(`<h3>Togliere l'accesso?</h3><p>${esc(e)} non potrà più entrare. I suoi dati restano salvati.</p><div class="row-btns"><button class="btn sec" onclick="closeSheet()">Annulla</button><button class="btn danger" id="daOk">Togli</button></div>`);
-  document.getElementById('daOk').onclick = async () => { closeSheet(); if (await saveAccessi(ACCESSI.filter(x => x !== e))) toast('Accesso tolto'); };
+  const p = PROFILI[i];
+  openSheet(`<h3>Togliere l'accesso?</h3><p>${esc(p.email)} non potrà più entrare. I turni restano.</p><div class="row-btns"><button class="btn sec" onclick="closeSheet()">Annulla</button><button class="btn danger" id="daOk">Togli</button></div>`);
+  document.getElementById('daOk').onclick = async () => { closeSheet(); try { await FB.deleteDoc(FB.doc(fbDb, 'profili', p.email)); toast('Accesso tolto'); loadAccessi(); } catch (x) { toast('Non riuscito: ' + (x.code || x.message)); } };
 }
-// Admin: l'elenco degli altri account è leggibile solo se le regole di Firestore lo permettono a questo account
-let ADMIN_LIST = [];
-async function adminList() {
-  ADMIN_LIST = [];
-  if (LOCAL || !USER || !fbDb) return ADMIN_LIST;
-  try {
-    const res = await FB.getDocs(FB.collection(fbDb, 'utenti'));
-    res.forEach(d => { if (d.id !== USER.uid && d.data().data) { const x = d.data(); ADMIN_LIST.push({ uid: d.id, email: x.email || '', label: x.nome ? String(x.nome).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()) : (x.email || d.id), data: x.data }); } });
-  } catch (e) { }
-  return ADMIN_LIST;
-}
-function viewUser(i) {
-  const o = ADMIN_LIST[i]; if (!o || !o.data) return toast('Nessun dato per questo account');
-  let d; try { d = normalize(JSON.parse(o.data)); } catch (e) { return toast('Dati non leggibili'); }
-  OWN = DB; DB = d; READONLY = true; VIEW = o; curMon = null; curMonth = null;
-  closeSheet(); go('home');
-}
-function exitView() { if (!READONLY) return; DB = OWN; OWN = null; READONLY = false; VIEW = null; curMon = null; curMonth = null; go('home'); }
+function exitView() { }
 function renderEmpty() {
   return `<div class="card"><h2>Benvenuto!</h2><p>Qui trovi i tuoi turni settimana per settimana.</p>
-    <p class="muted">Per iniziare carica il planning: foto, screenshot, PDF o file Excel. Poi scegli il tuo nome.</p>
+    <p class="muted">Per iniziare carica il planning: foto, screenshot o file Excel.</p>
     <button class="btn block" onclick="go('importa')">Importa file turni</button></div>`;
 }
 function moveWeek(n) { curMon = T.addDays(curMon || mondayOf(today()), 7 * n); rerender(); }
@@ -440,7 +436,7 @@ let curMonth = null;
 TABS.mese = {
   title: 'Mese',
   render() {
-    if (DB.settimane.length && !ME()) return renderChiSei();
+    if (DB.settimane.length && !ME()) return COME_ADMIN() ? `<div class="card muted">Sei entrato come <b>Admin</b>: il mese mostra i turni di una persona. Scegline una da <b>Chi sei</b> (in Backup), oppure guarda tutte le colleghe nella settimana.</div>` : renderChiSei();
     const t = today(); if (!curMonth) curMonth = t.slice(0, 7);
     const [y, m] = curMonth.split('-').map(Number), idx = dayIndex();
     const first = curMonth + '-01', start = mondayOf(first);
@@ -467,13 +463,19 @@ TABS.mese = {
 function moveMonth(n) { const [y, m] = curMonth.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); curMonth = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); rerender(); }
 
 // ---------- Giorno: dettaglio, correzione, appunti ----------
-function openDay(data) {
-  const x = dayIndex()[data]; if (!x) return;
-  if (READONLY) return openOther(x.w.id, myKey(x.w), x.i);
+// Giorno in modifica: settimana, persona e indice (le proprie righe, o di chiunque per l'admin)
+let EDIT = null;
+function editRef() { const w = EDIT && DB.settimane.find(x => x.id === EDIT.wid); const g = w && w.persone[EDIT.key] && w.persone[EDIT.key][EDIT.i]; return g ? { w, g, key: EDIT.key, i: EDIT.i } : null; }
+function openDay(data, wid, key) {
+  let x;
+  if (wid && key) { const w = DB.settimane.find(y => y.id === wid), i = w ? w.persone[key].findIndex(g => g.data === data) : -1; if (i < 0) return; x = { w, g: w.persone[key][i], i }; }
+  else { x = dayIndex()[data]; if (!x) return; key = myKey(x.w); }
+  if (!canEdit(key)) return openOther(x.w.id, key, x.i);
+  EDIT = { wid: x.w.id, key, i: x.i };
   const g = x.g, c = T.calcDay(g), f = T.calcFile(g);
   const corr = g.corr || { stato: f.stato === 'turno' || f.stato === 'illeggibile' ? 'turno' : f.stato, entrata: f.inizio !== null ? hhmm(f.inizio) : '', uscita: f.fine !== null ? hhmm(f.fine) : '', nota: '' };
   const fileTxt = f.stato === 'turno' ? `${fm(f.inizio)} – ${fm(f.fine)} · ${oreFmt(f.ore)}` : f.stato === 'illeggibile' ? 'Non leggibile' : T.statoLabel(f);
-  openSheet(`<h3>${dLong(data)}</h3>
+  openSheet(`<h3>${key !== ME() ? esc(nomeW(x.w, key)) + ' · ' : ''}${dLong(data)}</h3>
     <div class="card" style="background:var(--bg)">${orarioHtml(c)}<div class="s">${dayBadges(c, null)}</div>
       <div class="muted" style="margin-top:6px">Dal planning: <b>${esc(fileTxt)}</b></div>${f.stato === 'illeggibile' && !g.corr ? `<div class="alert" style="margin-top:8px"><b>⚠ Orario non sicuro, non usarlo senza controllare.</b><br>Motivo: ${esc(f.motivo || '')}.<br>Apri il planning originale qui sotto e scrivi entrata e uscita.</div>` : ''}
       ${slotsHtml(g)}</div>
@@ -500,8 +502,12 @@ function setCorrStato(k) {
   document.getElementById('cTurno').classList.toggle('hidden', k !== 'turno');
   document.getElementById('cAltro').classList.toggle('hidden', k !== 'altro');
 }
-function saveDay(data) {
-  const x = dayIndex()[data], g = x.g, f = T.calcFile(g);
+async function persistCorr(x) {
+  if (LOCAL) { saveDB(); return true; }
+  try { await saveCorrCloud(x.w, x.key); saveLocal(); return true; } catch (e) { toast('Non salvato: ' + (e.code === 'permission-denied' ? 'puoi correggere solo i tuoi turni' : (e.code || e.message))); return false; }
+}
+async function saveDay(data) {
+  const x = editRef(); if (!x) return; const g = x.g, f = T.calcFile(g);
   const st = window._corrStato, e = document.getElementById('cE').value, u = document.getElementById('cU').value, n = document.getElementById('cN').value.trim();
   if (st === 'turno' && (!e || !u)) return toast('Inserisci entrata e uscita');
   if (st === 'turno' && T.hm(u) <= T.hm(e)) return toast("L'uscita deve essere dopo l'entrata");
@@ -509,9 +515,9 @@ function saveDay(data) {
   g.corr = same ? undefined : { stato: st, entrata: e, uscita: u, nota: n, il: new Date().toISOString() };
   if (!g.corr) delete g.corr;
   g.appunti = document.getElementById('cApp').value.trim();
-  saveDB(); closeSheet(); toast('Salvato'); rerender();
+  closeSheet(); if (await persistCorr(x)) toast('Salvato'); rerender();
 }
-function resetCorr(data) { const g = dayIndex()[data].g; delete g.corr; saveDB(); closeSheet(); toast('Correzione tolta'); rerender(); }
+async function resetCorr(data) { const x = editRef(); if (!x) return; delete x.g.corr; closeSheet(); if (await persistCorr(x)) toast('Correzione tolta'); rerender(); }
 
 // ---------- Allegato originale ----------
 async function openAllegato(id) {
@@ -546,7 +552,7 @@ TABS.importa = {
       <button class="btn block" onclick="pickFiles()">Importa file turni</button>
 </div>
       <div class="card muted"><b>Come legge le foto.</b> L'app legge la foto direttamente sul telefono, senza mandarla a nessun servizio: trova la griglia, guarda casella per casella se c'è 1.0 o 0.5 e legge nomi e settimana. Un giorno viene accettato solo se ogni casella è riconosciuta con sicurezza e il totale ORE della riga torna. Altrimenti il giorno risulta <b class="bad">Non leggibile</b> e va controllato sull'originale (che resta sempre consultabile).</div>
-      ${ws.length ? `<div class="list"><div class="yh">Settimane caricate</div>${ws.map(w => `<div class="item"><div class="main" onclick="curMon='${w.da}';go('home')"><div class="t">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}</div><div class="s">${esc(w.fonte || '')}${w.importataIl ? ' · caricata il ' + new Date(w.importataIl).toLocaleDateString('it-IT') : ''}</div></div><button class="btn sec" style="padding:7px 10px;font-size:13px" onclick="openAllegato('${w.id}')">📄 Foto</button><button class="icon-btn" style="color:var(--text2);font-size:18px" onclick="delWeek('${w.id}')" aria-label="Elimina">🗑</button></div>`).join('')}</div>` : ''}`;
+      ${ws.length ? `<div class="list"><div class="yh">Settimane caricate</div>${ws.map(w => `<div class="item"><div class="main" onclick="curMon='${w.da}';go('home')"><div class="t">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}</div><div class="s">${esc(w.fonte || '')}${w.caricataDa ? ' · da ' + esc(w.caricataDa) : ''}${w.importataIl ? ' · caricata il ' + new Date(w.importataIl).toLocaleDateString('it-IT') : ''}</div></div><button class="btn sec" style="padding:7px 10px;font-size:13px" onclick="openAllegato('${w.id}')">📄 Foto</button>${LOCAL || isAdmin() ? `<button class="icon-btn" style="color:var(--text2);font-size:18px" onclick="delWeek('${w.id}')" aria-label="Elimina">🗑</button>` : ''}</div>`).join('')}</div>` : ''}`;
   },
 };
 function pickFiles() {
@@ -556,8 +562,12 @@ function pickFiles() {
 }
 function delWeek(id) {
   const w = DB.settimane.find(x => x.id === id);
-  openSheet(`<h3>Eliminare la settimana ${w.kw}?</h3><p>Vengono tolti turni, correzioni, appunti e allegato di questa settimana.</p><div class="row-btns"><button class="btn sec" onclick="closeSheet()">Annulla</button><button class="btn danger" id="dwOk">Elimina</button></div>`);
-  document.getElementById('dwOk').onclick = () => { DB.settimane = DB.settimane.filter(x => x.id !== id); delAllegato(id); saveDB(); closeSheet(); rerender(); toast('Settimana eliminata'); };
+  openSheet(`<h3>Eliminare la settimana ${w.kw}?</h3><p>Vengono tolti turni, correzioni, appunti e allegato di questa settimana${LOCAL ? '' : ', per tutti'}.</p><div class="row-btns"><button class="btn sec" onclick="closeSheet()">Annulla</button><button class="btn danger" id="dwOk">Elimina</button></div>`);
+  document.getElementById('dwOk').onclick = async () => {
+    closeSheet();
+    if (!LOCAL) { try { await delWeekCloud(w); } catch (e) { return toast('Non eliminata: ' + (e.code === 'permission-denied' ? 'solo l\'admin può eliminare' : (e.code || e.message))); } }
+    DB.settimane = DB.settimane.filter(x => x.id !== id); delAllegato(id); saveDB(); rerender(); toast('Settimana eliminata');
+  };
 }
 function readB64(file) { return new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => ko(r.error); r.readAsDataURL(file); }); }
 function isExcel(f) { return /\.(xlsx|xls|xlsm|ods|csv)$/i.test(f.name) || /spreadsheet|excel|csv/.test(f.type); }
@@ -620,7 +630,8 @@ function showImport() {
     (it.settimane || []).forEach(w => {
       const ex = weekByDa(w.da), me = ME() && w.persone[ME()] ? ME() : null, mine = me ? w.persone[me] : [];
       const ill = mine.filter(g => g.illeggibile).length, nAll = w.ordine.length, illAll = w.ordine.reduce((a, n) => a + w.persone[n].filter(g => g.illeggibile).length, 0);
-      h += `<div style="padding:6px 12px" class="muted">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}${ex ? ' · <b>già presente: verrà aggiornata</b>' + (nCorr(ex) ? ' (restano ' + nCorr(ex) + (nCorr(ex) === 1 ? ' correzione fatta' : ' correzioni fatte') + ' a mano)' : '') : ''}<br>Letti ${nAll} nomi: ${w.ordine.map(n => esc(w.nomi[n] || n)).join(', ')}${illAll ? ` · <span class="bad">${illAll} giorni non leggibili in totale</span>` : ''}${w.mancanti ? `<br><span class="bad">Nomi trovati solo dalla seconda lettura: ${w.mancanti.map(esc).join(', ')}</span>` : ''}</div>`;
+      if (ex) h += `<div class="alert" style="margin:8px 12px"><b>⚠ Attenzione: esiste già un file caricato per questa settimana</b><br>${ex.caricataDa ? 'Caricato da ' + esc(ex.caricataDa) : 'Caricato'}${ex.importataIl ? ' il ' + new Date(ex.importataIl).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}. Salvando lo sostituisci${LOCAL ? '' : ' per tutti'}. ${nCorr(ex) ? 'Le ' + nCorr(ex) + ' correzioni e gli appunti fatti a mano restano.' : 'Gli appunti restano.'}</div>`;
+      h += `<div style="padding:6px 12px" class="muted">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}<br>Letti ${nAll} nomi: ${w.ordine.map(n => esc(w.nomi[n] || n)).join(', ')}${illAll ? ` · <span class="bad">${illAll} giorni non leggibili in totale</span>` : ''}${w.mancanti ? `<br><span class="bad">Nomi trovati solo dalla seconda lettura: ${w.mancanti.map(esc).join(', ')}</span>` : ''}</div>`;
       if (ME() && !me) h += `<div class="notebox" style="margin:8px 12px">Non trovo <b>${esc(nomeBello(ME()))}</b> in questo planning. Dopo il salvataggio potrai indicare il tuo nome per questa settimana.</div>`;
       if (me) h += `<div class="yh" style="padding:6px 12px">${esc(w.nomi[me] || me)}</div>`;
       h += mine.map((g, i) => { const c = T.calcDay(g); return `<div class="day"><div class="dd"><div class="wd">${GG3[i]}</div><div class="n">${pd(g.data).d}</div></div><div class="main">${orarioHtml(c)}<div class="s">${c.stato === 'illeggibile' ? esc(c.motivo) : dayBadges(c, null)}</div></div>${c.stato === 'turno' ? `<div class="h">${oreFmt(c.ore)}</div>` : ''}</div>`; }).join('');
@@ -629,8 +640,7 @@ function showImport() {
     h += `</div>`;
   });
   const done = IMP.every(it => it.stato === 'ok' || it.stato === 'errore'), n = IMP.reduce((a, it) => a + (it.settimane ? it.settimane.length : 0), 0);
-  h += `<div class="row-btns"><button class="btn sec" onclick="closeSheet();IMP=null">Annulla</button>${done && n ? `<button class="btn" onclick="confirmImport()">Salva ${n === 1 ? 'la settimana' : n + ' settimane'}</button>` : ''}</div>`;
-  if (done && IMP.some(it => it.settimane && it.settimane.some(w => weekByDa(w.da)))) h += `<div class="muted" style="margin-top:8px">Ricaricando una settimana già presente, i turni vengono riletti dal planning nuovo, ma appunti e correzioni fatte a mano restano. Per tornare all'orario del planning su un giorno corretto, apri il giorno e togli la correzione.</div>`;
+  h += `<div class="row-btns"><button class="btn sec" onclick="closeSheet();IMP=null">Annulla</button>${done && n ? `<button class="btn" onclick="confirmImport()">${IMP.some(it => it.settimane && it.settimane.some(w => weekByDa(w.da))) ? 'Sostituisci e salva' : 'Salva ' + (n === 1 ? 'la settimana' : n + ' settimane')}</button>` : ''}</div>`;
   openSheet(h);
 }
 async function confirmImport() {
@@ -638,12 +648,13 @@ async function confirmImport() {
   for (const it of IMP) {
     for (const w of (it.settimane || [])) {
       const ex = weekByDa(w.da);
-      w.id = ex ? ex.id : uid(); w.importataIl = now;
+      w.id = LOCAL ? (ex ? ex.id : uid()) : w.da; w.importataIl = now;
       w.allegato = it.data ? { nome: it.nome, mime: it.mime } : null;
       w.ordine.forEach(n => w.persone[n].forEach((g, i) => { const o = ex && ex.persone[n] && ex.persone[n][i]; g.appunti = o ? o.appunti || '' : ''; if (o && o.corr) g.corr = o.corr; }));
-      if (ex) DB.settimane = DB.settimane.filter(x => x !== ex);
-      DB.settimane.push(w);
       if (it.data) { const m = await saveAllegato(w.id, { mime: it.mime, nome: it.nome, data: it.data, savedAt: now }); if (m) msgs.push('Allegato ' + it.nome + ': ' + m); }
+      if (!LOCAL) { try { await saveWeekCloud(w); } catch (e) { msgs.push('KW ' + w.kw + ' non salvata online: ' + (e.code || e.message)); continue; } }
+      DB.settimane = DB.settimane.filter(x => x !== ex && x.da !== w.da);
+      DB.settimane.push(w);
     }
   }
   DB.settimane.sort((a, b) => a.da < b.da ? -1 : 1);
@@ -664,7 +675,8 @@ async function readLocal(b64, mime) {
   const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
   const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0);
   await new Promise(r => setTimeout(r, 30)); // lascia aggiornare lo stato a schermo
-  const noti = new Set(); if (DB.profilo && DB.profilo.nome) noti.add(DB.profilo.nome);
+  const noti = new Set(); if (ME()) noti.add(ME());
+  (PROFILI || []).forEach(p => p.nome && noti.add(p.nome));
   DB.settimane.forEach(w => (w.ordine || []).forEach(n => noti.add((w.nomi && w.nomi[n]) || n)));
   const A = await LETTORE.leggi(ctx.getImageData(0, 0, c.width, c.height), { nomiNoti: [...noti] });
   if (!A || A.errore) throw new Error(A && A.errore ? A.errore : 'Foto non riconosciuta');
@@ -678,19 +690,19 @@ TABS.altro = {
   after() { loadAccessi(); },
   render() {
     const n = DB.settimane.length;
-    return `<div class="card"><h2>Account</h2><div class="muted">${LOCAL ? 'Dati salvati solo su questo dispositivo.' : `Accesso come <b>${esc(USER ? (USER.email || USER.displayName) : '')}</b><br>`}${n} settimane caricate.<br>${SYNC.state === 'ok' ? 'Ultima sincronizzazione: ' + SYNC.at.toLocaleTimeString('it-IT') : SYNC.state === 'err' ? '<span class="neg">' + esc(SYNC.msg) + '</span>' : ''}</div>
-      ${LOCAL ? '' : `<div class="row-btns" style="margin-top:10px"><button class="btn sec" onclick="syncNow().then(()=>{rerender();toast(SYNC.state==='ok'?'Sincronizzato':'Non sincronizzato')})">Sincronizza ora</button><button class="btn danger" onclick="logout()">Esci</button></div>
-      <button class="btn sec block" style="margin-top:8px" onclick="showCopies()">Copie di sicurezza</button>`}</div>
+    const chi = ME() ? `Nel planning sei <b>${esc(nomeBello(ME()))}</b>: sono i turni messi in evidenza${isAdmin() ? '' : ' e gli unici che puoi correggere'}.` : (isAdmin() ? 'Sei admin: puoi correggere i turni di tutti. Se vuoi, scegli un nome da mettere in evidenza.' : 'Nessun nome associato al tuo account: chiedi all\'admin.');
+    return `<div class="card"><h2>Account</h2><div class="muted">${LOCAL ? 'Dati salvati solo su questo dispositivo.' : `Accesso come <b>${esc(USER ? (USER.email || USER.displayName) : '')}</b>${isAdmin() ? ' · <b>admin</b>' : ''}<br>`}${n} settimane caricate.<br>${SYNC.state === 'ok' ? 'Ultimo aggiornamento: ' + SYNC.at.toLocaleTimeString('it-IT') : SYNC.state === 'err' ? '<span class="neg">' + esc(SYNC.msg) + '</span>' : ''}</div>
+      ${LOCAL ? '' : `<div class="row-btns" style="margin-top:10px"><button class="btn danger" onclick="logout()">Esci</button></div>`}</div>
     <div id="accessiBox"></div>
-    <div class="card"><h2>Chi sei</h2><div class="muted" style="margin-bottom:10px">${ME() ? `Nel planning sei <b>${esc(nomeBello(ME()))}</b>: questi sono i turni messi in evidenza e gli unici che puoi correggere.` : 'Non hai ancora scelto il tuo nome.'}</div>
-      <button class="btn sec block" onclick="chooseMe()">${ME() ? 'Cambia nome' : 'Scegli il tuo nome'}</button></div>
+    <div class="card"><h2>Chi sei</h2><div class="muted" style="margin-bottom:10px">${chi}</div>
+      ${LOCAL || isAdmin() ? `<button class="btn sec block" onclick="chooseMe()">${ME() ? 'Cambia nome' : 'Scegli il nome'}</button>` : ''}</div>
     <div class="card"><h2>Esporta</h2>
       <button class="btn block" onclick="exportIcs()">Aggiungi i miei turni al calendario (.ics)</button>
       <div class="muted" style="margin:6px 0 10px">Crea un file con tutti i turni da oggi in poi, da aprire con il calendario del telefono. Se poi un turno cambia, va aggiornato anche lì.</div>
       <button class="btn sec block" onclick="exportXlsx()">Esporta in Excel (.xlsx)</button>
       <button class="btn sec block" style="margin-top:8px" onclick="exportJson()">Esporta backup (.json)</button></div>
-    <div class="card"><h2>Importa backup</h2><div class="muted" style="margin-bottom:10px">Sostituisce i turni (qui${LOCAL ? '' : ' e online'}) con quelli del file .json scelto. Gli allegati non sono nel backup.</div>
-      <button class="btn sec block" onclick="importJson()">Importa backup (.json)</button></div>
+    ${LOCAL ? `<div class="card"><h2>Importa backup</h2><div class="muted" style="margin-bottom:10px">Sostituisce i turni con quelli del file .json scelto. Gli allegati non sono nel backup.</div>
+      <button class="btn sec block" onclick="importJson()">Importa backup (.json)</button></div>` : ''}
     <div class="card"><h2>Come legge il planning</h2><div class="muted">
       <p>Ogni giorno ha 16 caselle, una per fascia oraria (7-8, 8-9 … 22-23). <b>1,0</b> = ora intera, <b>0,5</b> = mezz'ora.</p>
       <p><b>Entrata</b>: inizio della prima casella piena (alla mezza se è 0,5). <b>Uscita</b>: fine dell'ultima casella piena (alla mezza se è 0,5).</p>
@@ -740,8 +752,7 @@ function toast(s) { const t = document.getElementById('toast'); t.textContent = 
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
 document.getElementById('backBtn').addEventListener('click', back);
 loadDB();
-window.addEventListener('online', syncNow);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncNow(); if (TAB === 'home' && !STACK.length) rerender(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && TAB === 'home' && !STACK.length) rerender(); });
 if (!initFirebase()) render(); else document.getElementById('view').innerHTML = '<div class="empty">Caricamento…</div>';
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => { });

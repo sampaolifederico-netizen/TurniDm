@@ -3,22 +3,34 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function verificato() { return request.auth != null && request.auth.token.email_verified == true; }
     function email() { return request.auth.token.email.lower(); }
-    // Amministratore: decide chi può accedere e può consultare (solo leggere) i dati di tutti.
+    // Amministratore: decide chi entra, può correggere tutto ed eliminare settimane.
     function admin() { return verificato() && email() in ['EMAIL_ADMIN']; }
-    // Account abilitati: l'elenco si gestisce dall'app (Backup → Chi può accedere).
-    function ammesso() {
-      return verificato() && (admin() || email() in get(/databases/$(database)/documents/config/accessi).data.emails);
+    function profilo() { return /databases/$(database)/documents/profili/$(email()); }
+    // Account abilitati: chi ha un profilo creato dall'admin (Backup → Chi può accedere).
+    function ammesso() { return verificato() && (admin() || exists(profilo())); }
+    // Nome nel planning associato all'account
+    function mioNome() { return get(profilo()).data.nome; }
+
+    // profili/{email} = { nome }: li scrive solo l'admin; ognuno legge solo il suo
+    match /profili/{em} {
+      allow read: if admin() || (verificato() && email() == em);
+      allow write: if admin();
     }
-    match /config/accessi {
-      allow read, write: if admin();
+    // Planning condivisi: chi è abilitato legge e carica (anche sostituendo); elimina solo l'admin
+    match /settimane/{id} {
+      allow read, create, update: if ammesso();
+      allow delete: if admin();
     }
-    match /utenti/{uid} {
-      allow read, write: if ammesso() && request.auth.uid == uid;
-      allow read: if admin();
+    match /allegati/{id} {
+      allow read, create, update: if ammesso();
+      allow delete: if admin();
     }
-    match /utenti/{uid}/{document=**} {
-      allow read, write: if ammesso() && request.auth.uid == uid;
-      allow read: if admin();
+    // Correzioni e appunti: un documento per settimana e persona; ognuno scrive solo i suoi, l'admin tutti
+    match /correzioni/{id} {
+      allow read: if ammesso();
+      allow create: if admin() || (ammesso() && request.resource.data.persona == mioNome() && id == request.resource.data.settimana + '__' + mioNome());
+      allow update: if admin() || (ammesso() && resource.data.persona == mioNome() && request.resource.data.persona == mioNome());
+      allow delete: if admin();
     }
   }
 }
