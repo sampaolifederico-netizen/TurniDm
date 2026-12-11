@@ -268,10 +268,12 @@ function render() {
   const view = document.getElementById('view');
   const gated = !LOCAL && !USER;
   document.body.classList.toggle('gated', gated);
+  document.getElementById('logoutBtn').classList.toggle('hidden', LOCAL || !USER);
   if (gated) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderGate(); return; }
   if (!LOCAL && !USER.emailVerified) { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = renderVerify(); return; }
   if (!LOCAL && ACCESSO !== 'ok') { document.getElementById('backBtn').classList.add('hidden'); setTitle('Turni'); view.innerHTML = ACCESSO === 'negato' ? `<div class="login"><h2>Accesso non abilitato</h2><p class="muted">L'account <b>${esc(USER.email || '')}</b> non è ancora abilitato a usare l'app. Chiedi all'amministratore di aggiungerlo, poi riprova.</p><button class="btn block" onclick="syncNow()">Riprova</button><button class="btn sec block" style="margin-top:8px" onclick="FB.signOut(fbAuth)">Esci</button></div>` : '<div class="empty"><span class="spinner"></span>Verifico l\'accesso…</div>'; return; }
   const top = STACK[STACK.length - 1];
+  document.getElementById('logoutBtn').classList.toggle('hidden', LOCAL || !USER || !!top);
   document.getElementById('backBtn').classList.toggle('hidden', !top);
   document.getElementById('topAction').innerHTML = '';
   const ban = READONLY ? `<div class="card viewing"><div>Stai consultando i turni di <b>${esc(VIEW.label)}</b> · sola lettura</div><button class="btn sec" onclick="exitView()">Torna ai miei</button></div>` : '';
@@ -307,6 +309,7 @@ TABS.home = {
       return h;
     }
     h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">${READONLY ? 'Turni di ' + esc(VIEW.label) : 'I miei turni'}</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutti</button></div>`;
+    h += `<button class="btn orig block" onclick="openAllegato('${w.id}')">📄 Vedi la foto originale del planning</button>`;
     if (vista === 'tutti') return h + renderTutti(w, t);
     const mine = mineOf(w);
     if (!mine) return h + `<div class="card notebox">In questo planning non trovo <b>${esc(nomeBello(ME()))}</b>. Forse il nome è scritto in modo diverso: <a onclick="chooseAlias('${w.id}')" style="text-decoration:underline;font-weight:600">scegli il tuo nome per questa settimana</a>.</div><button class="btn sec block" onclick="openAllegato('${w.id}')">Vedi il planning originale</button>`;
@@ -527,7 +530,7 @@ TABS.importa = {
       <button class="btn block" onclick="pickFiles()">Importa file turni</button>
       ${aiOk ? '' : `<div class="muted" style="margin-top:8px">${LOCAL ? 'Per leggere foto e PDF serve collegare l\'app al database (config.js). Per ora si possono importare solo file Excel.' : 'Lettura di foto e PDF non attiva: manca la chiave App Check (config.js). I file Excel funzionano.'}</div>`}</div>
       <div class="card muted"><b>Come legge le foto.</b> Ogni foto viene letta due volte in modo indipendente: una casella per casella, una chiedendo direttamente entrata e uscita. Un giorno viene accettato solo se le due letture coincidono e il totale ORE della riga torna. Altrimenti il giorno risulta <b class="bad">Non leggibile</b> e va controllato sull'originale (che resta sempre consultabile).</div>
-      ${ws.length ? `<div class="list"><div class="yh">Settimane caricate</div>${ws.map(w => `<div class="item"><div class="main" onclick="curMon='${w.da}';go('home')"><div class="t">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}</div><div class="s">${esc(w.fonte || '')}${w.importataIl ? ' · caricata il ' + new Date(w.importataIl).toLocaleDateString('it-IT') : ''}</div></div><button class="icon-btn" style="color:var(--text2);font-size:18px" onclick="delWeek('${w.id}')" aria-label="Elimina">🗑</button></div>`).join('')}</div>` : ''}`;
+      ${ws.length ? `<div class="list"><div class="yh">Settimane caricate</div>${ws.map(w => `<div class="item"><div class="main" onclick="curMon='${w.da}';go('home')"><div class="t">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}</div><div class="s">${esc(w.fonte || '')}${w.importataIl ? ' · caricata il ' + new Date(w.importataIl).toLocaleDateString('it-IT') : ''}</div></div><button class="btn sec" style="padding:7px 10px;font-size:13px" onclick="openAllegato('${w.id}')">📄 Foto</button><button class="icon-btn" style="color:var(--text2);font-size:18px" onclick="delWeek('${w.id}')" aria-label="Elimina">🗑</button></div>`).join('')}</div>` : ''}`;
   },
 };
 function pickFiles() {

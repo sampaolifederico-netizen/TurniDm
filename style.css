@@ -14,7 +14,7 @@
   --dot: #f2a600;
   --grid: #ececec;
 }
-@media (prefers-color-scheme: dark) {
+@media (prefers-color-scheme: dark) and (max-width: 1px) {
   :root {
     color-scheme: dark;
     --bg: #111213;
@@ -49,7 +49,7 @@ body { padding-top: 56px; padding-bottom: 68px; }
   align-items: center; justify-content: center; gap: 2px; }
 #tabs button .ti { font-size: 20px; line-height: 1; }
 #tabs button.active { color: var(--brand); font-weight: 600; }
-@media (prefers-color-scheme: dark) { #tabs button.active { color: #9fb3f0; } }
+@media (prefers-color-scheme: dark) and (max-width: 1px) { #tabs button.active { color: #9fb3f0; } }
 
 main { padding: 12px; max-width: 720px; margin: 0 auto; }
 .card { background: var(--card); border-radius: 14px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
@@ -240,10 +240,10 @@ body { padding-top: 70px; padding-bottom: 74px; background: var(--bg); }
 #topbar .icon-btn { color: #fff; }
 .card, .list, .kpi { border-radius: 16px; box-shadow: 0 1px 2px rgba(16,24,64,.06), 0 4px 14px rgba(16,24,64,.05); }
 .list .yh { background: transparent; color: var(--brand); text-transform: uppercase; letter-spacing: .5px; font-size: 12px; padding: 12px 14px 6px; }
-@media (prefers-color-scheme: dark) { .list .yh { color: #9fb3f0; } }
+@media (prefers-color-scheme: dark) and (max-width: 1px) { .list .yh { color: #9fb3f0; } }
 .day { padding: 14px; }
 .day .orario { color: var(--brand); font-weight: 700; }
-@media (prefers-color-scheme: dark) { .day .orario { color: #c9d5ff; } }
+@media (prefers-color-scheme: dark) and (max-width: 1px) { .day .orario { color: #c9d5ff; } }
 .day .orario.off { color: var(--text2); font-weight: 500; }
 .day .dd { background: var(--bg); border-radius: 12px; padding: 6px 0; }
 .day.today .dd { background: #e30613; color: #fff; }
@@ -263,11 +263,32 @@ body { padding-top: 70px; padding-bottom: 74px; background: var(--bg); }
 #tabs button { font-size: 11.5px; gap: 3px; }
 #tabs button .ti { font-size: 21px; width: 52px; height: 28px; display: flex; align-items: center; justify-content: center; border-radius: 14px; }
 #tabs button.active .ti { background: rgba(31,54,133,.12); }
-@media (prefers-color-scheme: dark) { #tabs button.active .ti { background: rgba(159,179,240,.18); } }
+@media (prefers-color-scheme: dark) and (max-width: 1px) { #tabs button.active .ti { background: rgba(159,179,240,.18); } }
 .cal .c { border-radius: 12px; box-shadow: 0 1px 2px rgba(16,24,64,.05); }
 .cal .c .o { color: var(--brand); }
-@media (prefers-color-scheme: dark) { .cal .c .o { color: #c9d5ff; } }
+@media (prefers-color-scheme: dark) and (max-width: 1px) { .cal .c .o { color: #c9d5ff; } }
 .login { border-radius: 20px; box-shadow: 0 4px 20px rgba(16,24,64,.08); }
 @media (min-width: 900px) { #tabs { top: 70px; } }
 .hero-day .orario { font-size: 25px; white-space: nowrap; letter-spacing: -.3px; }
 .cal .c.riposo .o, .cal .c.ferie .o { color: var(--text2); }
+
+/* ---- tema chiaro e dettagli in stile logo dm ---- */
+:root { color-scheme: light; }
+#logoutBtn { color: #fff; padding: 6px; opacity: .9; }
+.card h2 { color: #1f3685; font-weight: 800; position: relative; padding-bottom: 8px; }
+.card h2::after { content: ""; position: absolute; left: 0; bottom: 0; width: 34px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, #fec700 0 55%, #e30613 55% 100%); }
+.btn { background: #1f3685; box-shadow: 0 3px 0 #fec700; margin-bottom: 3px; }
+.btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #fec700; }
+.btn.sec { background: #fff; color: #1f3685; border: 1.5px solid #1f3685; box-shadow: none; }
+.btn.danger { background: #fff; color: #e30613; border: 1.5px solid #e30613; box-shadow: none; }
+.btn.gbtn { background: #fff; color: #1f1f1f; border: 1px solid #dadce0; box-shadow: none; }
+.btn.orig { background: #fff; color: #1f3685; border: 1.5px dashed #1f3685; box-shadow: none; margin: 0 0 12px; font-size: 14px; padding: 10px; }
+.chip { border-color: #1f3685; color: #1f3685; background: #fff; }
+.chip.on { background: #1f3685; color: #fff; box-shadow: 0 2px 0 #fec700; }
+.seg { border-color: #1f3685; }
+.seg button.on { background: #1f3685; box-shadow: inset 0 -3px 0 #fec700; }
+.list .yh { color: #1f3685; }
+.list .yh::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #e30613; box-shadow: 10px 0 0 #fec700; margin-right: 18px; vertical-align: middle; }
+#tabs button.active { color: #1f3685; }
+#tabs button.active .ti { background: #fff4c2; box-shadow: inset 0 -3px 0 #fec700; }
+.muted b { color: #1f3685; }

@@ -116,16 +116,16 @@
     if (!col || col === 'nessuno') return null;
     const l = (legenda || []).find(x => x.colore === col && x.testo);
     if (l) return /form/i.test(l.testo) ? 'Formazione' : l.testo.trim().toUpperCase() === 'GMN' ? 'GMN' : l.testo.trim();
-    return col === 'blu' ? 'GMN' : col === 'verde' || col === 'azzurro' ? 'Formazione' : null;
+    return col === 'blu' || col === 'azzurro' ? 'GMN' : col === 'verde' ? 'Formazione' : null;
   }
   const COL = { b: 'blu', v: 'verde', g: 'verde', a: 'azzurro', x: 'altro' };
   // celle in forma compatta: "13=1 14=1 15=0.5 16=1b" (b blu, v verde, a azzurro, x altro)
   function parseCelle(str) {
     const out = [], bad = [];
-    String(str || '').trim().split(/[\s;,]+/).filter(Boolean).forEach(t => {
-      const m = t.match(/^(\d{1,2})=(1(?:[.,]0)?|0[.,]5)([bvgax]?)$/i);
+    String(str || '').trim().split(/[\s;]+|,(?=\s*\d{1,2}[=:])/).filter(Boolean).forEach(t => {
+      const m = t.match(/^(\d{1,2})[=:](1(?:[.,]0)?|0?[.,]5)[\[(]?([bvgax]?)[\])]?$/i);
       if (!m) { bad.push(t); return; }
-      out.push({ ora: +m[1], valore: parseFloat(m[2].replace(',', '.')), colore: COL[(m[3] || '').toLowerCase()] || 'nessuno' });
+      out.push({ ora: +m[1], valore: parseFloat(m[2].replace(',', '.').replace(/^\./, '0.')), colore: COL[(m[3] || '').toLowerCase()] || 'nessuno' });
     });
     return { celle: out, bad };
   }
