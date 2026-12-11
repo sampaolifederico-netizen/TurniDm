@@ -1,23 +1,30 @@
 'use strict';
 /* Turni: i turni di lavoro letti dal planning settimanale. Dati sul dispositivo e, con l'accesso Google, su Firebase. */
 const T = window.TURNI;
-const NOME = (window.NOME || 'SERENA').toUpperCase();
+function ME() { return DB && DB.profilo && DB.profilo.nome || null; }
+// chiave della propria riga in una settimana (nome scelto o nomi alternativi indicati per le settimane lette diversamente)
+function myKey(w) { const p = DB.profilo || {}; if (!p.nome) return null; if (w.persone[p.nome]) return p.nome; const a = (p.alias || {})[w.id]; return a && w.persone[a] ? a : null; }
+function mineOf(w) { const k = myKey(w); return k ? w.persone[k] : null; }
 
 // ---------- Storage locale + cloud (Firebase) ----------
 const LS = window.localStorage;
 let DB = null;
-function emptyDB() { return { version: 1, updatedAt: 0, settimane: [] }; }
+function emptyDB() { return { version: 2, updatedAt: 0, profilo: { nome: null }, settimane: [] }; }
 function loadDB() {
   const raw = LS.getItem('turni-data');
   try { DB = raw ? normalize(JSON.parse(raw)) : emptyDB(); } catch (e) { DB = emptyDB(); }
 }
 function normalize(d) {
   if (!d || !Array.isArray(d.settimane)) throw new Error('File non valido');
-  d.version = 1; d.updatedAt = +d.updatedAt || 0;
+  d.updatedAt = +d.updatedAt || 0;
+  d.profilo = d.profilo || { nome: null };
+  if (d.version !== 2) { d.profilo.nome = d.profilo.nome || 'SERENA'; d.settimane.forEach(w => { if (w.giorni && !w.persone) { w.persone = { SERENA: w.giorni }; w.ordine = ['SERENA']; delete w.giorni; } }); }
+  d.version = 2;
   d.settimane.forEach(w => {
     w.id = w.id || uid();
-    w.giorni = (w.giorni || []).slice(0, 7);
-    w.giorni.forEach((g, i) => { g.data = g.data || T.addDays(w.da, i); g.slots = Array.isArray(g.slots) ? g.slots : new Array(16).fill(0); g.tag = g.tag || {}; g.nota = g.nota || ''; g.appunti = g.appunti || ''; });
+    w.persone = w.persone || {}; w.ordine = (w.ordine || Object.keys(w.persone)).filter(n => w.persone[n]);
+    w.ordine.forEach(n => w.persone[n] = w.persone[n].slice(0, 7));
+    w.ordine.forEach(n => w.persone[n].forEach((g, i) => { g.data = g.data || T.addDays(w.da, i); g.slots = Array.isArray(g.slots) ? g.slots : new Array(16).fill(0); g.tag = g.tag || {}; g.nota = g.nota || ''; g.appunti = g.appunti || ''; }));
   });
   d.settimane.sort((a, b) => a.da < b.da ? -1 : 1);
   return d;
@@ -197,7 +204,10 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ 
 function oreFmt(v) { return v === null || v === undefined ? '' : String(v).replace('.', ',') + ' h'; }
 function fm(m) { return T.fmtMin(m); }
 // tutti i giorni, indicizzati per data
-function dayIndex() { const m = {}; DB.settimane.forEach(w => w.giorni.forEach((g, i) => { m[g.data] = { w, g, i }; })); return m; }
+function dayIndex() { const m = {}; DB.settimane.forEach(w => (mineOf(w) || []).forEach((g, i) => { m[g.data] = { w, g, i }; })); return m; }
+function allNames() { const s = new Set(); DB.settimane.forEach(w => w.ordine.forEach(n => s.add(n))); return [...s]; }
+function dispName(k) { for (const w of DB.settimane) if (w.nomi && w.nomi[k]) return w.nomi[k]; return k; }
+function nomeBello(k) { return String(dispName(k) || '').toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
 function weekByDa(da) { return DB.settimane.find(w => w.da === da) || null; }
 
 function dayBadges(c, g) {
@@ -249,6 +259,7 @@ TABS.home = {
   title: 'Turni',
   render() {
     if (!DB.settimane.length) return renderEmpty();
+    if (!ME()) return renderChiSei();
     const t = today(), idx = dayIndex();
     if (!curMon) curMon = mondayOf(t);
     let h = '';
@@ -266,22 +277,64 @@ TABS.home = {
       h += `<div class="card muted">Nessun planning per questa settimana. ${mondayOf(t) <= curMon ? 'Quando arriva, caricalo da <b>Importa</b>.' : ''}</div>`;
       return h;
     }
+    h += `<div class="chips"><button class="chip ${vista === 'mie' ? 'on' : ''}" onclick="vista='mie';rerender()">I miei turni</button><button class="chip ${vista === 'tutti' ? 'on' : ''}" onclick="vista='tutti';rerender()">Tutti</button></div>`;
+    if (vista === 'tutti') return h + renderTutti(w, t);
+    const mine = mineOf(w);
+    if (!mine) return h + `<div class="card notebox">In questo planning non trovo <b>${esc(nomeBello(ME()))}</b>. Forse il nome è scritto in modo diverso: <a onclick="chooseAlias('${w.id}')" style="text-decoration:underline;font-weight:600">scegli il tuo nome per questa settimana</a>.</div><button class="btn sec block" onclick="openAllegato('${w.id}')">Vedi il planning originale</button>`;
     let tot = 0, corr = false;
-    h += `<div class="list">` + w.giorni.map((g, i) => {
+    h += `<div class="list">` + mine.map((g, i) => {
       const c = T.calcDay(g); if (c.corretto) corr = true; else if (c.stato === 'turno') tot += c.ore;
       return `<div class="day ${g.data === t ? 'today' : ''}" onclick="openDay('${g.data}')"><div class="dd"><div class="wd">${GG3[i]}</div><div class="n">${pd(g.data).d}</div></div>
         <div class="main">${orarioHtml(c)}<div class="s">${dayBadges(c, g)}</div></div>${c.stato === 'turno' && !c.corretto ? `<div class="h">${oreFmt(c.ore)}</div>` : ''}<div class="muted">›</div></div>`;
     }).join('') + `</div>`;
-    const ill = w.giorni.filter(g => T.calcDay(g).stato === 'illeggibile').length;
+    const ill = mine.filter(g => T.calcDay(g).stato === 'illeggibile').length;
     if (ill) h += `<div class="card notebox">${ill === 1 ? 'Un giorno non è leggibile' : ill + ' giorni non sono leggibili'} con certezza. Controlla l'originale e correggi a mano toccando il giorno.</div>`;
     h += `<div class="card"><div class="grid2"><div><div class="l">Ore della settimana</div><div class="v">${oreFmt(tot)}${corr ? ' <span class="muted">+ giorni corretti</span>' : ''}</div></div><div><div class="l">Caricata il</div><div class="v" style="font-size:14px">${w.importataIl ? new Date(w.importataIl).toLocaleDateString('it-IT') : '–'}${w.fonte ? ' · ' + esc(w.fonte) : ''}</div></div></div>
       <button class="btn sec block" style="margin-top:12px" onclick="openAllegato('${w.id}')">Vedi il planning originale</button></div>`;
     return h;
   },
 };
+let vista = 'mie';
+// Tutti i colleghi, giorno per giorno (sola lettura)
+function renderTutti(w, t) {
+  const me = myKey(w);
+  return w.persone[w.ordine[0]].map((_, i) => {
+    const data = T.addDays(w.da, i);
+    const rows = w.ordine.map(n => ({ n, c: T.calcDay(w.persone[n][i]) }));
+    const lav = rows.filter(r => r.c.stato === 'turno').sort((a, b) => a.c.inizio - b.c.inizio || a.c.fine - b.c.fine);
+    const ill = rows.filter(r => r.c.stato === 'illeggibile');
+    const off = rows.filter(r => r.c.stato !== 'turno' && r.c.stato !== 'illeggibile' && r.c.stato !== 'vuoto');
+    const line = r => `<div class="item ${r.n === me ? 'me' : ''}" onclick="openOther('${w.id}','${esc(r.n)}',${i})"><div class="main"><div class="t">${esc(nomeW(w, r.n))}</div></div><div class="r">${r.c.stato === 'turno' ? `<b>${fm(r.c.inizio)} – ${fm(r.c.fine)}</b>` : r.c.stato === 'illeggibile' ? '<b class="bad">Non leggibile</b>' : `<span class="muted">${esc(T.statoLabel(r.c))}</span>`}</div></div>`;
+    return `<div class="list"><div class="yh">${GG[i]} ${dShort(data)}${data === t ? ' · oggi' : ''}</div>${lav.map(line).join('')}${ill.map(line).join('')}${off.length ? `<div class="item"><div class="main muted">${off.map(r => esc(nomeW(w, r.n)) + ' (' + esc(T.statoLabel(r.c).toLowerCase()) + ')').join(', ')}</div></div>` : ''}</div>`;
+  }).join('') + `<button class="btn sec block" onclick="openAllegato('${w.id}')">Vedi il planning originale</button>`;
+}
+function nomeW(w, k) { return String((w.nomi && w.nomi[k]) || k).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()); }
+function openOther(wid, n, i) {
+  const w = DB.settimane.find(x => x.id === wid), g = w.persone[n][i];
+  if (n === myKey(w)) return openDay(g.data);
+  const c = T.calcDay(g);
+  openSheet(`<h3>${esc(nomeW(w, n))} · ${dLong(g.data)}</h3><div class="card" style="background:var(--bg)">${orarioHtml(c)}<div class="s">${dayBadges(c, null)}</div>${c.stato === 'illeggibile' ? `<div class="muted bad" style="margin-top:6px">${esc(c.motivo || '')}</div>` : ''}${slotsHtml(g)}</div>
+    <p class="muted">I turni dei colleghi si possono solo consultare.</p><button class="btn block" onclick="closeSheet()">Chiudi</button>`);
+}
+function renderChiSei() {
+  const ns = allNames();
+  return `<div class="card"><h2>Chi sei?</h2><p class="muted">Scegli il tuo nome come è scritto nel planning: l'app metterà in evidenza i tuoi turni e potrai correggere solo quelli.</p>
+    <div class="list">${ns.map(n => `<div class="item" onclick="setMe('${esc(n)}')"><div class="main"><div class="t">${esc(nomeBello(n))}</div></div><div class="muted">›</div></div>`).join('')}</div></div>`;
+}
+function chooseAlias(wid) {
+  const w = DB.settimane.find(x => x.id === wid);
+  openSheet(`<h3>Qual è il tuo nome in questa settimana?</h3><div class="list">${w.ordine.map(n => `<div class="item" onclick="setAlias('${wid}','${esc(n)}')"><div class="main"><div class="t">${esc(w.nomi[n] || n)}</div></div></div>`).join('')}</div><button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
+}
+function setAlias(wid, n) { DB.profilo.alias = DB.profilo.alias || {}; DB.profilo.alias[wid] = n; saveDB(); closeSheet(); rerender(); }
+function setMe(n) { DB.profilo.nome = n; DB.profilo.alias = {}; saveDB(); closeSheet(); toast('Ciao ' + nomeBello(n) + '!'); go('home'); }
+function chooseMe() {
+  const ns = allNames();
+  if (!ns.length) return toast('Prima importa un planning');
+  openSheet(`<h3>Chi sei?</h3><p class="muted">Il tuo nome come è scritto nel planning.</p><div class="list">${ns.map(n => `<div class="item" onclick="setMe('${esc(n)}')"><div class="main"><div class="t">${esc(nomeBello(n))}</div></div>${n === ME() ? '<b>✓</b>' : ''}</div>`).join('')}</div><button class="btn sec block" onclick="closeSheet()">Annulla</button>`);
+}
 function renderEmpty() {
-  return `<div class="card"><h2>Benvenuta!</h2><p>Qui trovi i tuoi turni settimana per settimana.</p>
-    <p class="muted">Per iniziare carica il planning: foto, screenshot, PDF o file Excel.</p>
+  return `<div class="card"><h2>Benvenuto!</h2><p>Qui trovi i tuoi turni settimana per settimana.</p>
+    <p class="muted">Per iniziare carica il planning: foto, screenshot, PDF o file Excel. Poi scegli il tuo nome.</p>
     <button class="btn block" onclick="go('importa')">Importa file turni</button></div>`;
 }
 function moveWeek(n) { curMon = T.addDays(curMon || mondayOf(today()), 7 * n); rerender(); }
@@ -291,6 +344,7 @@ let curMonth = null;
 TABS.mese = {
   title: 'Mese',
   render() {
+    if (DB.settimane.length && !ME()) return renderChiSei();
     const t = today(); if (!curMonth) curMonth = t.slice(0, 7);
     const [y, m] = curMonth.split('-').map(Number), idx = dayIndex();
     const first = curMonth + '-01', start = mondayOf(first);
@@ -390,7 +444,7 @@ TABS.importa = {
   title: 'Importa',
   render() {
     const aiOk = !!AI, ws = [...DB.settimane].reverse();
-    return `<div class="card"><h2>Importa file turni</h2><div class="muted" style="margin-bottom:12px">Scegli il planning ricevuto: <b>foto o screenshot</b> (anche più di uno, una settimana per foto), <b>PDF</b> o <b>file Excel</b>. L'app cerca la riga <b>${esc(NOME)}</b> e prima di salvare ti mostra cosa ha letto.</div>
+    return `<div class="card"><h2>Importa file turni</h2><div class="muted" style="margin-bottom:12px">Scegli il planning ricevuto: <b>foto o screenshot</b> (anche più di uno, una settimana per foto), <b>PDF</b> o <b>file Excel</b>. L'app legge i turni di tutti e prima di salvare ti mostra cosa ha letto.</div>
       <button class="btn block" onclick="pickFiles()">Importa file turni</button>
       ${aiOk ? '' : `<div class="muted" style="margin-top:8px">${LOCAL ? 'Per leggere foto e PDF serve collegare l\'app al database (config.js). Per ora si possono importare solo file Excel.' : 'Lettura di foto e PDF non attiva: manca la chiave App Check (config.js). I file Excel funzionano.'}</div>`}</div>
       <div class="card muted"><b>Come legge le foto.</b> Ogni foto viene letta due volte in modo indipendente: una casella per casella, una chiedendo direttamente entrata e uscita. Un giorno viene accettato solo se le due letture coincidono e il totale ORE della riga torna. Altrimenti il giorno risulta <b class="bad">Non leggibile</b> e va controllato sull'originale (che resta sempre consultabile).</div>
@@ -433,9 +487,9 @@ async function importFiles(files) {
       if (isExcel(f)) {
         it.mime = 'xlsx'; it.data = await readB64(f);
         const wb = XLSX.read(it.data, { type: 'base64', cellDates: true, cellStyles: true });
-        it.settimane = T.parseWorkbook(wb, NOME, XLSX);
-        it.settimane.forEach(w => { w.fonte = 'Excel'; T.verify(w, null); w.giorni.forEach(g => { if (g.illeggibile && /seconda lettura/.test(g.illeggibile)) { g.illeggibile = g.illeggibile.split('; ').filter(s => !/seconda lettura/.test(s)).join('; ') || undefined; if (!g.illeggibile) delete g.illeggibile; } }); });
-        if (!it.settimane.length) throw new Error('Non trovo la riga ' + NOME + ' o le ore nel file');
+        it.settimane = T.parseWorkbook(wb, XLSX);
+        it.settimane.forEach(w => { w.fonte = 'Excel'; T.verify(w, null); });
+        if (!it.settimane.length) throw new Error('Non trovo il planning (intestazioni orarie e nomi) nel file');
       } else if (isPdf(f) || /^image\//.test(f.type)) {
         if (!AI) throw new Error('Lettura di foto e PDF non attiva');
         if (!autorizzato()) throw new Error('Account non autorizzato');
@@ -461,9 +515,12 @@ function showImport() {
     if (it.stato === 'lettura') h += `<div class="muted" style="padding:8px 12px">Lettura in corso (doppia verifica), può richiedere fino a un minuto…</div>`;
     if (it.stato === 'errore') h += `<div class="bad" style="padding:8px 12px">${esc(it.errore)}</div>`;
     (it.settimane || []).forEach(w => {
-      const ex = weekByDa(w.da), ill = w.giorni.filter(g => g.illeggibile).length;
-      h += `<div style="padding:6px 12px" class="muted">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}${ex ? ' · <b>già presente: verrà sostituita</b>' : ''}</div>`;
-      h += w.giorni.map((g, i) => { const c = T.calcDay(g); return `<div class="day"><div class="dd"><div class="wd">${GG3[i]}</div><div class="n">${pd(g.data).d}</div></div><div class="main">${orarioHtml(c)}<div class="s">${c.stato === 'illeggibile' ? esc(c.motivo) : dayBadges(c, null)}</div></div>${c.stato === 'turno' ? `<div class="h">${oreFmt(c.ore)}</div>` : ''}</div>`; }).join('');
+      const ex = weekByDa(w.da), me = ME() && w.persone[ME()] ? ME() : null, mine = me ? w.persone[me] : [];
+      const ill = mine.filter(g => g.illeggibile).length, nAll = w.ordine.length, illAll = w.ordine.reduce((a, n) => a + w.persone[n].filter(g => g.illeggibile).length, 0);
+      h += `<div style="padding:6px 12px" class="muted">KW ${w.kw} · ${dShort(w.da)} – ${dShort(w.a)}${ex ? ' · <b>già presente: verrà sostituita</b>' : ''}<br>Letti ${nAll} nomi: ${w.ordine.map(n => esc(w.nomi[n] || n)).join(', ')}${illAll ? ` · <span class="bad">${illAll} giorni non leggibili in totale</span>` : ''}${w.mancanti ? `<br><span class="bad">Nomi trovati solo dalla seconda lettura: ${w.mancanti.map(esc).join(', ')}</span>` : ''}</div>`;
+      if (ME() && !me) h += `<div class="notebox" style="margin:8px 12px">Non trovo <b>${esc(nomeBello(ME()))}</b> in questo planning. Dopo il salvataggio potrai indicare il tuo nome per questa settimana.</div>`;
+      if (me) h += `<div class="yh" style="padding:6px 12px">${esc(w.nomi[me] || me)}</div>`;
+      h += mine.map((g, i) => { const c = T.calcDay(g); return `<div class="day"><div class="dd"><div class="wd">${GG3[i]}</div><div class="n">${pd(g.data).d}</div></div><div class="main">${orarioHtml(c)}<div class="s">${c.stato === 'illeggibile' ? esc(c.motivo) : dayBadges(c, null)}</div></div>${c.stato === 'turno' ? `<div class="h">${oreFmt(c.ore)}</div>` : ''}</div>`; }).join('');
       if (ill) h += `<div class="notebox" style="margin:8px 12px">${ill === 1 ? 'Un giorno non leggibile: dopo il salvataggio controllalo' : ill + ' giorni non leggibili: dopo il salvataggio controllali'} sull'originale e ${ill === 1 ? 'correggilo' : 'correggili'} a mano.</div>`;
     });
     h += `</div>`;
@@ -480,7 +537,7 @@ async function confirmImport() {
       const ex = weekByDa(w.da);
       w.id = ex ? ex.id : uid(); w.importataIl = now;
       w.allegato = it.data ? { nome: it.nome, mime: it.mime } : null;
-      w.giorni.forEach((g, i) => { g.appunti = ex && ex.giorni[i] ? ex.giorni[i].appunti || '' : ''; });
+      w.ordine.forEach(n => w.persone[n].forEach((g, i) => { const o = ex && ex.persone[n] && ex.persone[n][i]; g.appunti = o ? o.appunti || '' : ''; }));
       if (ex) DB.settimane = DB.settimane.filter(x => x !== ex);
       DB.settimane.push(w);
       if (it.data) { const m = await saveAllegato(w.id, { mime: it.mime, nome: it.nome, data: it.data, savedAt: now }); if (m) msgs.push('Allegato ' + it.nome + ': ' + m); }
@@ -502,6 +559,7 @@ Ogni blocco ha 16 colonne orarie. L'intestazione è su due righe: in alto l'ora 
 In ogni cella della riga c'è 1.0 (ora intera lavorata), 0.5 (mezz'ora lavorata) oppure niente. Alcune celle hanno sfondo colorato (azzurro/blu = GMN, verde = formazione, vedi eventuale legenda in fondo al foglio). Al posto degli orari può esserci un testo (RIPOSO, FERIE, CP, FNO, NON TIMBRI…), di solito nelle prime celle della riga.
 Dopo le 16 colonne c'è la colonna ORE (bianca, sotto la cella rosa) con il totale delle ore del giorno per quella persona.
 Per stabilire la colonna di una cella, guarda il numero dell'intestazione esattamente sopra di essa, nello stesso blocco; i numeri nelle celle sono allineati a destra della cella.`;
+const GIORNO_ENUM = ['LUN', 'MAR', 'MER', 'GIO', 'VEN', 'SAB', 'DOM'];
 function schemaA() {
   const S = FB.Schema;
   return S.object({
@@ -509,15 +567,23 @@ function schemaA() {
       kw: S.integer({ description: 'numero della settimana (kw)' }),
       dal: S.string({ description: 'data DA: esattamente come scritta' }),
       legenda: S.array({ items: S.object({ properties: { colore: S.enumString({ enum: ['blu', 'verde', 'azzurro', 'altro'] }), testo: S.string() } }) }),
-      giorni: S.array({
-        description: 'esattamente 7 elementi, da LUN a DOM',
+      persone: S.array({
+        description: 'tutte le persone, nell\'ordine in cui compaiono nel blocco LUN',
         items: S.object({
           properties: {
-            giorno: S.enumString({ enum: ['LUN', 'MAR', 'MER', 'GIO', 'VEN', 'SAB', 'DOM'] }),
-            celle: S.array({ description: 'solo le celle orarie NON vuote della riga della persona, da sinistra a destra', items: S.object({ properties: { ora: S.integer({ description: 'numero in alto nell\'intestazione della colonna (ora di inizio, 7..22)' }), valore: S.number({ description: '1.0 o 0.5' }), colore: S.enumString({ enum: ['nessuno', 'blu', 'verde', 'azzurro', 'altro'] }) } }) }),
-            nota: S.string({ description: 'testo scritto nella riga (RIPOSO, FERIE, CP…), vuoto se assente' }),
-            ore_totali: S.number({ description: 'numero nella colonna ORE di quella riga' }),
-            incerto: S.boolean({ description: 'true se anche solo una cella della riga non si legge con certezza' }),
+            nome: S.string({ description: 'nome per intero come scritto nella colonna NOME a sinistra' }),
+            giorni: S.array({
+              description: 'esattamente 7 elementi, da LUN a DOM',
+              items: S.object({
+                properties: {
+                  giorno: S.enumString({ enum: GIORNO_ENUM }),
+                  celle: S.string({ description: 'celle orarie NON vuote della riga, da sinistra a destra, nel formato ora=valore[colore] separate da spazio: ora = numero in alto nell\'intestazione della colonna (7..22), valore = 1 o 0.5, colore facoltativo: b blu, v verde, a azzurro, x altro. Es. "13=1 14=1 15=0.5 16=1". Vuoto se nessuna.' }),
+                  nota: S.string({ description: 'testo scritto nella riga (RIPOSO, FERIE, CP…), vuoto se assente' }),
+                  ore_totali: S.number({ description: 'numero nella colonna ORE di quella riga' }),
+                  incerto: S.boolean({ description: 'true se anche solo una cella della riga non si legge con certezza' }),
+                },
+              }),
+            }),
           },
         }),
       }),
@@ -528,16 +594,23 @@ function schemaB() {
   const S = FB.Schema;
   return S.object({
     properties: {
-      kw: S.integer(), dal: S.string(),
-      giorni: S.array({
-        description: 'esattamente 7 elementi, da LUN a DOM',
+      kw: S.integer(), dal: S.string({ description: 'data DA: esattamente come scritta' }),
+      persone: S.array({
         items: S.object({
           properties: {
-            giorno: S.enumString({ enum: ['LUN', 'MAR', 'MER', 'GIO', 'VEN', 'SAB', 'DOM'] }),
-            stato: S.enumString({ enum: ['turno', 'riposo', 'ferie', 'altro', 'illeggibile'] }),
-            entrata: S.string({ description: 'HH:MM, vuoto se non lavora' }),
-            uscita: S.string({ description: 'HH:MM, vuoto se non lavora' }),
-            ore_totali: S.number({ description: 'numero nella colonna ORE di quella riga' }),
+            nome: S.string({ description: 'nome per intero come scritto nella colonna NOME a sinistra' }),
+            giorni: S.array({
+              description: 'esattamente 7 elementi, da LUN a DOM',
+              items: S.object({
+                properties: {
+                  giorno: S.enumString({ enum: GIORNO_ENUM }),
+                  stato: S.enumString({ enum: ['turno', 'riposo', 'ferie', 'altro', 'vuoto', 'illeggibile'] }),
+                  entrata: S.string({ description: 'HH:MM, vuoto se non lavora' }),
+                  uscita: S.string({ description: 'HH:MM, vuoto se non lavora' }),
+                  ore_totali: S.number({ description: 'numero nella colonna ORE di quella riga' }),
+                },
+              }),
+            }),
           },
         }),
       }),
@@ -550,19 +623,12 @@ async function askAI(prompt, schema, b64, mime, modelName) {
   return JSON.parse(res.response.text());
 }
 async function readWithAI(b64, mime) {
-  const pA = LAYOUT + `\n\nCOMPITO: trova la riga di ${NOME} in tutti e 7 i giorni. Per ogni giorno elenca le celle orarie non vuote della sua riga indicando per ciascuna l'ora di inizio della colonna (numero in alto nell'intestazione), il valore e il colore di sfondo; riporta il testo eventuale e il totale ORE. Riporta anche la legenda dei colori se presente. Non inventare nulla: se qualcosa non si legge con certezza metti incerto=true.`;
-  const pB = LAYOUT + `\n\nCOMPITO: per ogni giorno dimmi a che ora ENTRA e a che ora ESCE ${NOME}.
-Regole: entrata = ora di inizio della prima cella piena della sua riga, più 30 minuti se quella cella contiene 0.5 (es. 0.5 nella colonna 13/14 → 13:30; 1.0 nella colonna 13/14 → 13:00). Uscita = ora di fine dell'ultima cella piena, meno 30 minuti se contiene 0.5 (es. 1.0 nella colonna 19/20 → 20:00; 0.5 nella colonna 20/21 → 20:30). Ignora le pause in mezzo.
-Se nella riga c'è RIPOSO o FERIE indica lo stato. Se non riesci a leggere con certezza metti stato "illeggibile". Riporta anche il totale ORE della riga.`;
+  const pA = LAYOUT + `\n\nCOMPITO: leggi i turni di TUTTE le persone del planning. Per ogni persona e per ognuno dei 7 giorni elenca le celle orarie non vuote della sua riga, indicando per ciascuna l'ora di inizio della colonna (numero in alto nell'intestazione), il valore e il colore di sfondo se non è il giallo normale; riporta il testo eventuale e il totale ORE. Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Riporta anche la legenda dei colori se presente. Non inventare nulla: se qualcosa non si legge con certezza metti incerto=true.`;
+  const pB = LAYOUT + `\n\nCOMPITO: per TUTTE le persone del planning e per ognuno dei 7 giorni dimmi a che ora ENTRA e a che ora ESCE.
+Regole: entrata = ora di inizio della prima cella piena della riga, più 30 minuti se quella cella contiene 0.5 (es. 0.5 nella colonna 13/14 → 13:30; 1.0 nella colonna 13/14 → 13:00). Uscita = ora di fine dell'ultima cella piena, meno 30 minuti se contiene 0.5 (es. 1.0 nella colonna 19/20 → 20:00; 0.5 nella colonna 20/21 → 20:30). Ignora le pause in mezzo.
+Nei blocchi di destra usa la riga che sta alla stessa altezza del nome nel blocco di sinistra. Se nella riga c'è RIPOSO o FERIE indica lo stato; se la riga è vuota stato "vuoto". Se non riesci a leggere con certezza metti stato "illeggibile". Riporta anche il totale ORE della riga.`;
   const [A, B] = await Promise.all([askAI(pA, schemaA(), b64, mime), askAI(pB, schemaB(), b64, mime, window.AI_MODEL_B)]);
-  const w = T.weekFromAI(A);
-  (A.giorni || []).forEach((g, k) => { if (g.incerto) { const i = Math.max(0, T.GIORNI.indexOf(g.giorno)); const d = w.giorni[i >= 0 ? i : k]; if (d) d.illeggibile = 'una o più caselle non si leggono con certezza'; } });
-  (B.giorni || []).forEach((g, k) => { if (g.stato === 'illeggibile') { const i = T.GIORNI.indexOf(g.giorno); const d = w.giorni[i >= 0 ? i : k]; if (d && !d.illeggibile) d.illeggibile = 'la seconda lettura non riesce a leggere il giorno'; } });
-  const already = w.giorni.map(g => g.illeggibile);
-  const wk = T.verify(w, B);
-  w.giorni.forEach((g, i) => { if (already[i] && g.illeggibile !== already[i]) g.illeggibile = already[i] + '; ' + g.illeggibile.replace(already[i] + '; ', ''); });
-  if (wk.length) w.giorni.forEach(g => { g.illeggibile = (g.illeggibile ? g.illeggibile + '; ' : '') + wk[0]; });
-  return w;
+  return T.verify(T.weekFromAI(A), B);
 }
 
 // ---------- BACKUP ----------
@@ -573,8 +639,10 @@ TABS.altro = {
     return `<div class="card"><h2>Account</h2><div class="muted">${LOCAL ? 'Dati salvati solo su questo dispositivo.' : `Accesso come <b>${esc(USER ? (USER.email || USER.displayName) : '')}</b><br>`}${n} settimane caricate.<br>${SYNC.state === 'ok' ? 'Ultima sincronizzazione: ' + SYNC.at.toLocaleTimeString('it-IT') : SYNC.state === 'err' ? '<span class="neg">' + esc(SYNC.msg) + '</span>' : ''}</div>
       ${LOCAL ? '' : `<div class="row-btns" style="margin-top:10px"><button class="btn sec" onclick="syncNow().then(()=>{rerender();toast(SYNC.state==='ok'?'Sincronizzato':'Non sincronizzato')})">Sincronizza ora</button><button class="btn danger" onclick="logout()">Esci</button></div>
       <button class="btn sec block" style="margin-top:8px" onclick="showCopies()">Copie di sicurezza</button>`}</div>
+    <div class="card"><h2>Chi sei</h2><div class="muted" style="margin-bottom:10px">${ME() ? `Nel planning sei <b>${esc(nomeBello(ME()))}</b>: questi sono i turni messi in evidenza e gli unici che puoi correggere.` : 'Non hai ancora scelto il tuo nome.'}</div>
+      <button class="btn sec block" onclick="chooseMe()">${ME() ? 'Cambia nome' : 'Scegli il tuo nome'}</button></div>
     <div class="card"><h2>Esporta</h2>
-      <button class="btn block" onclick="exportIcs()">Aggiungi i turni al calendario (.ics)</button>
+      <button class="btn block" onclick="exportIcs()">Aggiungi i miei turni al calendario (.ics)</button>
       <div class="muted" style="margin:6px 0 10px">Crea un file con tutti i turni da oggi in poi, da aprire con il calendario del telefono. Se poi un turno cambia, va aggiornato anche lì.</div>
       <button class="btn sec block" onclick="exportXlsx()">Esporta in Excel (.xlsx)</button>
       <button class="btn sec block" style="margin-top:8px" onclick="exportJson()">Esporta backup (.json)</button></div>
@@ -590,7 +658,7 @@ TABS.altro = {
 };
 function b64utf8(s) { return btoa(unescape(encodeURIComponent(s))); }
 function doExport(name, mime, b64) { const a = document.createElement('a'); a.href = 'data:' + mime + ';base64,' + b64; a.download = name; a.click(); }
-function allDays() { return DB.settimane.flatMap(w => w.giorni.map((g, i) => ({ w, g, i, c: T.calcDay(g) }))); }
+function allDays() { return DB.settimane.flatMap(w => (mineOf(w) || []).map((g, i) => ({ w, g, i, c: T.calcDay(g) }))); }
 function exportJson() { doExport('turni-backup-' + today() + '.json', 'application/json', b64utf8(JSON.stringify(DB, null, 1))); }
 function exportXlsx() {
   const rows = allDays().map(({ w, g, i, c }) => ({ 'Data': g.data, 'Giorno': GG[i], 'KW': w.kw, 'Entrata': c.stato === 'turno' ? fm(c.inizio) : '', 'Uscita': c.stato === 'turno' ? fm(c.fine) : '', 'Stato': c.stato === 'turno' ? 'Turno' : T.statoLabel(c), 'Ore (planning)': c.stato === 'turno' && !c.corretto ? c.ore : null, 'Corretto a mano': c.corretto ? 'sì' : '', 'GMN / formazione': c.tags.map(t => t.label + ' ' + fm(t.da) + '-' + fm(t.a)).join(', '), 'Appunti': g.appunti || '' }));

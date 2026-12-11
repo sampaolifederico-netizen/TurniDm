@@ -17,5 +17,3 @@ window.AI_MODEL_B = 'gemini-3.8-flash';
 window.AUTORIZZATI = [];
 // Massimo di foto/PDF letti con Gemini al giorno su ogni dispositivo.
 window.MAX_FOTO_GIORNO = 20;
-// Nome da cercare nel file turni.
-window.NOME = 'SERENA';

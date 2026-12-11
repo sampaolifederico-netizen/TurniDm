@@ -212,3 +212,5 @@ input.auto { background: transparent !important; border-style: dashed !important
 .alert { background: rgba(214,59,60,.10); border: 1px solid var(--neg); color: var(--text); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
 .alert b { color: var(--neg); }
 .alert a { color: var(--neg); text-decoration: underline; font-weight: 600; cursor: pointer; }
+.item.me { background: rgba(122,85,184,.12); }
+.item.me .t::after { content: " (tu)"; color: var(--text2); font-weight: 400; }

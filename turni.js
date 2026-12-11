@@ -94,12 +94,22 @@
   function statoLabel(c) { return { riposo: 'Riposo', ferie: 'Ferie', malattia: 'Malattia', altro: c.nota || 'Altro', vuoto: '—', illeggibile: 'Non leggibile' }[c.stato] || ''; }
 
   function emptyDay() { return { slots: new Array(NS).fill(0), tag: {}, nota: '', oreFile: null }; }
-  function makeWeek(da, kw, giorni, fonte) {
-    const w = { kw: kw || isoWeek(da), da, a: addDays(da, 6), fonte: fonte || '', giorni: [] };
-    for (let i = 0; i < 7; i++) w.giorni.push(Object.assign(emptyDay(), giorni[i] || {}, { data: addDays(da, i) }));
+  function normName(s) { return String(s || '').toUpperCase().replace(/[^A-ZÀ-Ü' ]/g, ' ').replace(/\s+/g, ' ').trim(); }
+  // chiave del nome che ignora spazi e punteggiatura: "Paola L." = "PAOLA L" = "PaolaL"
+  function nameKey(s) { return normName(s).replace(/[^A-ZÀ-Ü]/g, ''); }
+  function makeDays(da, giorni) { const out = []; for (let i = 0; i < 7; i++) out.push(Object.assign(emptyDay(), (giorni && giorni[i]) || {}, { data: addDays(da, i) })); return out; }
+  // Settimana: { kw, da, a, fonte, ordine: [nomi nell'ordine del planning], persone: { NOME: [7 giorni] } }
+  // persone e ordine usano la chiave del nome; nomi[chiave] = nome come scritto nel planning
+  function makeWeek(da, kw, persone, fonte, ordine, nomi) {
+    const w = { kw: kw || isoWeek(da), da, a: addDays(da, 6), fonte: fonte || '', ordine: [], persone: {}, nomi: {} };
+    (ordine || Object.keys(persone)).forEach(n => { if (persone[n]) { w.ordine.push(n); w.persone[n] = makeDays(da, persone[n]); w.nomi[n] = (nomi && nomi[n]) || n; } });
     return w;
   }
-  function weekWarnings(w) { return w.giorni.map(calcDay).map((c, i) => c.warn ? GIORNI[i] + ': ' + c.warn : null).filter(Boolean); }
+  function weekWarnings(w) {
+    const out = [];
+    w.ordine.forEach(n => w.persone[n].map(calcDay).forEach((c, i) => { if (c.warn) out.push(n + ' ' + GIORNI[i] + ': ' + c.warn); }));
+    return out;
+  }
 
   // ---------- Risposta dell'AI (foto/PDF) -> settimana ----------
   function coloreLabel(col, legenda) {
@@ -108,37 +118,54 @@
     if (l) return /form/i.test(l.testo) ? 'Formazione' : l.testo.trim().toUpperCase() === 'GMN' ? 'GMN' : l.testo.trim();
     return col === 'blu' ? 'GMN' : col === 'verde' || col === 'azzurro' ? 'Formazione' : null;
   }
+  const COL = { b: 'blu', v: 'verde', g: 'verde', a: 'azzurro', x: 'altro' };
+  // celle in forma compatta: "13=1 14=1 15=0.5 16=1b" (b blu, v verde, a azzurro, x altro)
+  function parseCelle(str) {
+    const out = [], bad = [];
+    String(str || '').trim().split(/[\s;,]+/).filter(Boolean).forEach(t => {
+      const m = t.match(/^(\d{1,2})=(1(?:[.,]0)?|0[.,]5)([bvgax]?)$/i);
+      if (!m) { bad.push(t); return; }
+      out.push({ ora: +m[1], valore: parseFloat(m[2].replace(',', '.')), colore: COL[(m[3] || '').toLowerCase()] || 'nessuno' });
+    });
+    return { celle: out, bad };
+  }
+  function dayIndexOf(g, k) { const i = GIORNI.indexOf(String(g.giorno || '').slice(0, 3).toUpperCase()); return i >= 0 ? i : k; }
   function weekFromAI(j, fonte) {
-    if (!j || !Array.isArray(j.giorni)) throw new Error('Risposta non valida');
+    if (!j || !Array.isArray(j.persone)) throw new Error('Risposta non valida');
     const kw = parseInt(j.kw, 10) || null;
     const da = lunedi(j.dal, kw);
     if (!da) throw new Error('Non trovo le date della settimana');
-    const giorni = [];
-    j.giorni.forEach((g, k) => {
-      let i = GIORNI.indexOf(String(g.giorno || '').slice(0, 3).toUpperCase());
-      if (i < 0) i = k;
-      if (i > 6) return;
-      const d = emptyDay();
-      (g.celle || []).forEach(c => {
-        const h = parseInt(c.ora, 10), v = num(c.valore);
-        if (!(h >= H0 && h < H0 + NS) || !v) return;
-        d.slots[h - H0] = v >= 0.75 ? 1 : 0.5;
-        const L = coloreLabel(c.colore, j.legenda); if (L) d.tag[h] = L;
+    const persone = {}, ordine = [], nomi = {};
+    j.persone.forEach(p => {
+      const nome = nameKey(p.nome); if (!nome || /^TOT/.test(nome) || nome === 'NOME') return;
+      if (persone[nome]) { persone[nome].dup = true; return; }
+      const giorni = []; persone[nome] = giorni; ordine.push(nome); nomi[nome] = normName(p.nome);
+      (p.giorni || []).forEach((g, k) => {
+        const i = dayIndexOf(g, k); if (i > 6) return;
+        const d = emptyDay(), pc = parseCelle(g.celle), seen = {};
+        pc.celle.forEach(c => {
+          const h = c.ora;
+          if (!(h >= H0 && h < H0 + NS)) { pc.bad.push(h + ''); return; }
+          if (seen[h]) pc.bad.push('ora ' + h + ' ripetuta'); seen[h] = 1;
+          d.slots[h - H0] = c.valore >= 0.75 ? 1 : 0.5;
+          const L = coloreLabel(c.colore, j.legenda); if (L) d.tag[h] = L;
+        });
+        d.nota = (g.nota || '').trim();
+        d.oreFile = num(g.ore_totali);
+        if (g.incerto) d.illeggibile = 'una o più caselle non si leggono con certezza';
+        if (pc.bad.length) d.illeggibile = (d.illeggibile ? d.illeggibile + '; ' : '') + 'caselle non interpretabili (' + pc.bad.join(', ') + ')';
+        if (giorni[i]) d.illeggibile = 'giorno letto due volte';
+        giorni[i] = d;
       });
-      d.nota = (g.nota || '').trim();
-      d.oreFile = num(g.ore_totali);
-      giorni[i] = d;
     });
-    return makeWeek(da, kw, giorni, fonte);
+    const w = makeWeek(da, kw, persone, fonte, ordine, nomi);
+    ordine.forEach(n => { if (persone[n].dup) w.persone[n].forEach(d => { d.illeggibile = 'nome presente due volte nel planning'; }); });
+    return w;
   }
 
   // ---------- Excel (SheetJS) -> settimane ----------
   function cellText(v) { return v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : String(v).trim(); }
-  function nameMatch(t, nome) {
-    const T = t.toUpperCase().replace(/\s+/g, ' ').trim();
-    return T === nome || T.startsWith(nome + ' ');
-  }
-  function sheetWeeks(ws, nome, XLSX) {
+  function sheetWeeks(ws, XLSX) {
     const ref = ws['!ref']; if (!ref) return [];
     const R = XLSX.utils.decode_range(ref);
     const get = (r, c) => { const x = ws[XLSX.utils.encode_cell({ r, c })]; return x ? (x.v !== undefined ? x.v : null) : null; };
@@ -151,7 +178,6 @@
       if (ok) heads.push({ r, c });
     }
     if (!heads.length) return [];
-    // giorno di ogni blocco: "LUN", "MAR"… nelle celle a destra delle ore (es. "ORE LUN")
     heads.forEach(h => {
       h.day = -1;
       for (let r = h.r; r <= Math.min(h.r + 2, R.e.r) && h.day < 0; r++) for (let c = h.c + NS; c <= h.c + NS + 2; c++) {
@@ -159,91 +185,106 @@
         if (m) { h.day = GIORNI.indexOf(m[1]); break; }
       }
     });
-    // riga della persona: il nome completo è nei blocchi di sinistra; quelli di destra (sigle) stanno sulle stesse righe
-    const rowOf = {};
-    heads.forEach(h => {
+    // righe delle persone: nomi completi nel blocco con la colonna NOME più a sinistra di ogni banda
+    const bands = {};
+    heads.forEach(h => { const b = bands[h.r]; if (!b || h.c < b.c) bands[h.r] = h; });
+    const rowsOf = {}; // header row -> [{r, nome}]
+    Object.values(bands).forEach(h => {
+      const L = [];
       for (let r = h.r + 1; r <= Math.min(h.r + 40, R.e.r); r++) {
         const t = cellText(get(r, h.c - 1)) || cellText(get(r, h.c - 2));
         if (/^TOT/i.test(t)) break;
-        if (t && nameMatch(t, nome)) { rowOf[h.r] = r; break; }
+        const n = nameKey(t);
+        if (n && /[A-Z]{2}/.test(n) && n !== 'NOME') L.push({ r, nome: n, disp: normName(t) });
       }
+      rowsOf[h.r] = L;
     });
-    // date e KW
-    let kw = null, da = null, annoHint = null;
+    let kw = null, da = null;
     for (let r = R.s.r; r <= Math.min(R.s.r + 8, R.e.r); r++) for (let c = R.s.c; c <= R.e.c; c++) {
       const t = cellText(get(r, c));
       const mk = t.match(/\bkw\s*(\d{1,2})\b/i); if (mk && !kw) kw = +mk[1];
       if (/^DA\s*:?$/i.test(t) && !da) for (let k = 1; k <= 6; k++) { const v = get(r, c + k); if (v !== null && v !== '') { da = v; break; } }
     }
-    const giorni = [];
+    const persone = {}, ordine = [], nomi = {};
     heads.forEach(h => {
-      const r = rowOf[h.r] !== undefined ? rowOf[h.r] : rowOf[Object.keys(rowOf).map(Number).find(k => Math.abs(k - h.r) <= 1)];
-      if (r === undefined || h.day < 0) return;
-      const d = emptyDay(), testi = [];
-      const base = fill(r, h.c - 1);
-      for (let k = 0; k < NS; k++) {
-        const v = get(r, h.c + k), n = num(v);
-        if (n !== null && n > 0) {
-          d.slots[k] = n >= 0.75 ? 1 : 0.5;
-          const f = fill(r, h.c + k);
-          if (f && f !== base && f !== 'FFFF00' && f !== 'FFFFFF') { const L = /^(00|1|2|3|4|5)[0-9A-F]{1}[0-9A-F]{2}F[0-9A-F]$/.test(f) || f.slice(4) > 'C0' && f.slice(0, 2) < '80' ? 'GMN' : 'Formazione'; d.tag[7 + k] = L; }
-        } else if (v !== null && typeof v === 'string' && v.trim() && !/^x$/i.test(v.trim())) testi.push(v.trim());
-      }
-      d.nota = testi.join(' ');
-      d.oreFile = num(get(r, h.c + NS));
-      giorni[h.day] = d;
-    });
-    if (!giorni.some(Boolean)) return [];
-    const mon = lunedi(da, kw, annoHint);
-    if (!mon) return [];
-    return [makeWeek(mon, kw, giorni, 'Excel')];
-  }
-  function parseWorkbook(wb, nome, XLSX) {
-    const out = [];
-    wb.SheetNames.forEach(n => { try { out.push(...sheetWeeks(wb.Sheets[n], nome, XLSX)); } catch (e) { } });
-    return out;
-  }
-
-  // ---------- Verifica incrociata di due letture indipendenti ----------
-  // A = lettura cella per cella (settimana), B = lettura diretta di entrata/uscita.
-  // Un giorno è accettato solo se: il totale ORE del file torna con le colonne, le due letture danno
-  // lo stesso totale e la stessa entrata/uscita (o lo stesso riposo/ferie). Altrimenti "Non leggibile".
-  function hm(s) { const m = String(s || '').match(/(\d{1,2})[:.,h](\d{2})/) || String(s || '').match(/^\s*(\d{1,2})\s*$/); return m ? (+m[1]) * 60 + (+(m[2] || 0)) : null; }
-  function verify(week, B) {
-    const out = [];
-    const bd = {};
-    ((B && B.giorni) || []).forEach((g, k) => { let i = GIORNI.indexOf(String(g.giorno || '').slice(0, 3).toUpperCase()); if (i < 0) i = k; bd[i] = g; });
-    if (B) {
-      const kwB = parseInt(B.kw, 10) || null, daB = lunedi(B.dal, kwB);
-      if (daB && daB !== week.da) out.push('Le due letture non concordano sulle date della settimana (' + week.da + ' / ' + daB + ')');
-    }
-    week.giorni.forEach((g, i) => {
-      const c = calcDay(g), b = bd[i], why = [];
-      if (c.stato === 'vuoto') why.push('riga vuota o non trovata');
-      if (c.stato === 'turno') {
-        if (g.oreFile === null || g.oreFile === undefined) why.push('totale ORE non letto');
-        else if (Math.abs(g.oreFile - c.ore) > 0.01) why.push('il totale ORE (' + g.oreFile + ') non torna con le colonne (' + c.ore + ')');
-      }
-      if (c.stato !== 'turno' && g.oreFile) why.push('giorno senza orari ma con ' + g.oreFile + ' ore');
-      if (!b) why.push('seconda lettura mancante');
-      else {
-        const bo = num(b.ore_totali);
-        if (bo !== null && g.oreFile !== null && Math.abs(bo - g.oreFile) > 0.01) why.push('le due letture danno totali diversi (' + g.oreFile + ' / ' + bo + ')');
-        if (c.stato === 'turno') {
-          const e = hm(b.entrata), u = hm(b.uscita);
-          if (e !== c.inizio || u !== c.fine) why.push('le due letture danno orari diversi (' + orario(c) + ' / ' + (b.entrata || '?') + ' – ' + (b.uscita || '?') + ')');
-        } else {
-          const sb = String(b.stato || '').toLowerCase();
-          if (b.entrata && hm(b.entrata) !== null) why.push('la seconda lettura trova un turno');
-          else if ((c.stato === 'riposo' || c.stato === 'ferie') && sb && sb !== c.stato) why.push('le due letture non concordano (' + c.stato + ' / ' + sb + ')');
+      const key = Object.keys(rowsOf).map(Number).find(k => Math.abs(k - h.r) <= 1);
+      if (key === undefined || h.day < 0) return;
+      rowsOf[key].forEach(({ r, nome, disp }) => {
+        if (!persone[nome]) { persone[nome] = []; ordine.push(nome); nomi[nome] = disp; }
+        const d = emptyDay(), testi = [];
+        const base = fill(r, h.c - 1);
+        for (let k = 0; k < NS; k++) {
+          const v = get(r, h.c + k), n = num(v);
+          if (n !== null && n > 0) {
+            d.slots[k] = n >= 0.75 ? 1 : 0.5;
+            const f = fill(r, h.c + k);
+            if (f && f !== base && f !== 'FFFF00' && f !== 'FFFFFF') d.tag[7 + k] = (parseInt(f.slice(4), 16) > parseInt(f.slice(2, 4), 16) + 40) ? 'GMN' : 'Formazione';
+          } else if (v !== null && typeof v === 'string' && v.trim() && !/^x$/i.test(v.trim())) testi.push(v.trim());
         }
-      }
-      if (why.length) g.illeggibile = why.join('; ');
+        d.nota = testi.join(' ');
+        d.oreFile = num(get(r, h.c + NS));
+        persone[nome][h.day] = d;
+      });
     });
+    if (!ordine.length) return [];
+    const mon = lunedi(da, kw);
+    if (!mon) return [];
+    return [makeWeek(mon, kw, persone, 'Excel', ordine, nomi)];
+  }
+  function parseWorkbook(wb, XLSX) {
+    const out = [];
+    wb.SheetNames.forEach(n => { try { out.push(...sheetWeeks(wb.Sheets[n], XLSX)); } catch (e) { } });
     return out;
   }
 
-  const API = { verify, hm, calcFile, H0, NS, GIORNI, fmtMin, addDays, isoMonday, isoWeek, lunedi, calcDay, orario, statoLabel, emptyDay, makeWeek, weekWarnings, weekFromAI, parseWorkbook, num };
+  // ---------- Verifica ----------
+  // A = lettura cella per cella (settimana), B = lettura diretta di entrata/uscita (null per Excel).
+  // Un giorno è accettato solo se il totale ORE torna con le caselle e, con due letture, se coincidono
+  // entrata, uscita (o riposo/ferie) e totale ORE. Altrimenti "Non leggibile", con il motivo.
+  function hm(s) { const m = String(s || '').match(/(\d{1,2})[:.,h](\d{2})/) || String(s || '').match(/^\s*(\d{1,2})\s*$/); return m ? (+m[1]) * 60 + (+(m[2] || 0)) : null; }
+  function addWhy(g, why) { if (why) g.illeggibile = (g.illeggibile ? g.illeggibile + '; ' : '') + why; }
+  function verify(week, B) {
+    const pb = {};
+    if (B) {
+      (B.persone || []).forEach(p => { const n = nameKey(p.nome); if (!n) return; const m = {}; (p.giorni || []).forEach((g, k) => { m[dayIndexOf(g, k)] = g; }); pb[n] = m; });
+      const kwB = parseInt(B.kw, 10) || null, daB = lunedi(B.dal, kwB);
+      if (daB !== week.da) week.ordine.forEach(n => week.persone[n].forEach(g => addWhy(g, 'le due letture non concordano sulle date della settimana')));
+    }
+    week.ordine.forEach(n => {
+      week.persone[n].forEach((g, i) => {
+        const c = calcFile(Object.assign({}, g, { illeggibile: null })), why = [];
+        if (c.stato === 'vuoto') why.push('riga vuota o non letta');
+        if (c.stato === 'turno') {
+          if (g.oreFile === null || g.oreFile === undefined) why.push('totale ORE non letto');
+          else if (Math.abs(g.oreFile - c.ore) > 0.01) why.push('il totale ORE (' + g.oreFile + ') non torna con le caselle (' + c.ore + ')');
+        }
+        if (c.stato !== 'turno' && c.stato !== 'vuoto' && g.oreFile) why.push('giorno senza orari ma con ' + g.oreFile + ' ore');
+        if (B) {
+          const b = pb[n] && pb[n][i];
+          if (!b) why.push('la seconda lettura non trova questa riga');
+          else {
+            const bo = num(b.ore_totali);
+            if (bo === null || g.oreFile === null || Math.abs(bo - g.oreFile) > 0.01) why.push('le due letture danno totali diversi (' + g.oreFile + ' / ' + bo + ')');
+            const sb = String(b.stato || '').toLowerCase();
+            if (sb === 'illeggibile') why.push('la seconda lettura non riesce a leggere il giorno');
+            else if (c.stato === 'turno') {
+              const e = hm(b.entrata), u = hm(b.uscita);
+              if (e !== c.inizio || u !== c.fine) why.push('le due letture danno orari diversi (' + orario(c) + ' / ' + (b.entrata || '?') + ' – ' + (b.uscita || '?') + ')');
+            } else {
+              if (hm(b.entrata) !== null) why.push('la seconda lettura trova un turno');
+              else if ((c.stato === 'riposo' || c.stato === 'ferie') && sb && sb !== c.stato) why.push('le due letture non concordano (' + c.stato + ' / ' + sb + ')');
+            }
+          }
+        }
+        if (why.length) addWhy(g, why.join('; '));
+      });
+    });
+    if (B) Object.keys(pb).forEach(n => { if (!week.persone[n]) week.mancanti = (week.mancanti || []).concat(n); });
+    week.ordine.forEach(n => { if (B && !pb[n]) week.persone[n].forEach(g => { if (!/seconda lettura non trova/.test(g.illeggibile || '')) addWhy(g, 'la seconda lettura non trova questa riga'); }); });
+    return week;
+  }
+
+  const API = { verify, hm, calcFile, normName, nameKey, parseCelle, makeDays, H0, NS, GIORNI, fmtMin, addDays, isoMonday, isoWeek, lunedi, calcDay, orario, statoLabel, emptyDay, makeWeek, weekWarnings, weekFromAI, parseWorkbook, num };
   root.TURNI = API;
   if (typeof module !== 'undefined') module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);
